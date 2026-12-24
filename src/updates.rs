@@ -34,8 +34,13 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     )
 };
 
+/// Whether ZapFast looks for newer releases and installs them. Not in this build: a release from GitHub would replace
+/// the tablet's version, and nothing is asked of GitHub.
+pub const ENABLED: bool = cfg!(test);
+
 /// An updater on the proxy-aware reqwest client.
 pub fn updater() -> anyhow::Result<Updater> {
+    anyhow::ensure!(ENABLED, "this build does not update itself");
     crate::proxy::https_ready();
     let mut builder = reqwest::blocking::Client::builder();
     if let Some(proxy) = crate::proxy::reqwest_proxy() {
