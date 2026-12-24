@@ -862,12 +862,11 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let palette = app.palette;
-    let lifetime = crate::app::INFO_TOAST_LIFETIME.as_secs_f32();
-    // Errors carry buttons, so the area must take clicks while one is shown.
-    let has_error = app
+    // Errors and what can be undone carry buttons, so the area must take clicks while one is shown.
+    let has_buttons = app
         .toasts
         .iter()
-        .any(|toast| toast.kind == ToastKind::Error);
+        .any(|toast| toast.kind == ToastKind::Error || toast.undo.is_some());
     let mut actions = Vec::new();
     // Stay clear of the composer: an error waiting to be dismissed must not
     // cover the send button.
@@ -879,11 +878,12 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("toasts"))
         .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom))
         .order(egui::Order::Tooltip)
-        .interactable(has_error)
+        .interactable(has_buttons)
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for (index, toast) in app.toasts.iter().enumerate() {
                 let error = toast.kind == ToastKind::Error;
+                let lifetime = toast.lifetime().as_secs_f32();
                 // Errors appear at once: fading in needs frames that an idle
                 // window does not draw.
                 let alpha = if error {
@@ -914,7 +914,14 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                             palette.text,
                             (ctx.content_rect().width() - 150.0).clamp(80.0, 360.0),
                         );
-                        let buttons = if error { 2.0 * 26.0 + 12.0 } else { 0.0 };
+                        let undo = crate::i18n::gettext(app.locale, "Undo");
+                        let buttons = if error {
+                            2.0 * theme::icon_button_edge(14.0) + 12.0
+                        } else if toast.undo.is_some() {
+                            theme::soft_button_width(ui, &undo, false) + 16.0
+                        } else {
+                            0.0
+                        };
                         let text = widgets::line(
                             ui,
                             &toast.message,
@@ -939,6 +946,22 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                             ui.ctx().data_mut(|data| {
                                 data.insert_temp(toast_close_id(index).with("text"), rect);
                             });
+                            if let Some((chat, archived)) = &toast.undo {
+                                let button = ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().interact_size.y = 44.0;
+                                        theme::soft_button(ui, &palette, None, &undo, true)
+                                    },
+                                );
+                                if button.inner.clicked() {
+                                    actions.push(Action::SetArchived(chat.clone(), !archived));
+                                    actions.push(Action::DismissToast(index));
+                                }
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(toast_close_id(index), button.inner.rect)
+                                });
+                            }
                             if error {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),

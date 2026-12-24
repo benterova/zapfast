@@ -7946,7 +7946,7 @@ impl App {
         }
         self.typing.retain(|_, typers| !typers.is_empty());
         self.toasts.retain(|toast| {
-            toast.kind == ToastKind::Error || toast.created.elapsed() < INFO_TOAST_LIFETIME
+            toast.kind == ToastKind::Error || toast.created.elapsed() < toast.lifetime()
         });
         if crate::updates::ENABLED
             && self.settings.check_for_updates
@@ -10250,6 +10250,19 @@ impl App {
             Action::SetArchived(chat, archived) => {
                 self.backend.send(Command::SetArchived(chat, archived));
             }
+            Action::SwipeArchived(chat, archived) => {
+                let message = if archived {
+                    crate::i18n::gettext(self.locale, "Archived")
+                } else {
+                    crate::i18n::gettext(self.locale, "Unarchived")
+                };
+                self.toasts.retain(|toast| toast.undo.is_none());
+                self.toast(message);
+                if let Some(toast) = self.toasts.last_mut() {
+                    toast.undo = Some((chat.clone(), archived));
+                }
+                self.backend.send(Command::SetArchived(chat, archived));
+            }
             // The chat leaves the list once the phone confirmed, through
             // `Event::ChatRemoved`.
             Action::DeleteChat(chat) => self.backend.send(Command::DeleteChat(chat)),
@@ -11649,6 +11662,7 @@ impl App {
             message,
             kind: ToastKind::Info,
             created: Instant::now(),
+            undo: None,
         });
         while self
             .toasts
@@ -11750,6 +11764,7 @@ impl App {
             message,
             kind: ToastKind::Error,
             created: Instant::now(),
+            undo: None,
         });
     }
 

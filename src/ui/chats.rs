@@ -1980,7 +1980,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         && (reached || axis::carried(swipe.offset, speed, 2.0 * place.width()))
     {
         app.actions.push(if archives {
-            Action::SetArchived(chat.id.clone(), !chat.archived)
+            Action::SwipeArchived(chat.id.clone(), !chat.archived)
         } else if chat.looks_unread() {
             Action::MarkRead(chat.id.clone())
         } else {

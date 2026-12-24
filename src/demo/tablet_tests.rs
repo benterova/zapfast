@@ -248,6 +248,26 @@ fn a_chat_is_archived_and_marked_with_a_swipe() {
     );
     tablet.drag(pos2(400.0, 190.0), vec2(-200.0, 10.0));
     assert_eq!((archived(&tablet), unread(&tablet)), (1, before));
+    let undo = tablet
+        .app
+        .toasts
+        .last()
+        .and_then(|toast| toast.undo.clone());
+    assert!(undo.is_some_and(|(_, archived)| archived));
+    let button = tablet
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(crate::ui::toast_close_id(0)))
+        .expect("the toast has a button");
+    tablet.tap(button.center());
+    let undone = tablet.app.backend.take_demo_commands();
+    let undone = undone.iter();
+    assert_eq!(
+        undone
+            .filter(|command| matches!(command, Command::SetArchived(_, false)))
+            .count(),
+        1
+    );
+    assert!(tablet.app.toasts.is_empty());
     tablet.drag(pos2(200.0, 190.0), vec2(200.0, 10.0));
     assert_eq!(archived(&tablet), 0);
     assert_ne!(unread(&tablet), before);

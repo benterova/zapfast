@@ -440,6 +440,8 @@ fn header(
             } => Some(motion.clone()),
             _ => None,
         });
+    // Two fingers or a double tap zoom, and a narrow window has no room for the buttons beside a title.
+    let zoom_buttons = !clip && !(crate::touch::tablet() && super::narrow(ui.ctx()));
     ui.horizontal(|ui| {
         // The actions are laid out from the right edge first, and the title
         // takes what is left of the row, truncated: a long chat name used to
@@ -497,7 +499,7 @@ fn header(
             }
             // Zoom is for a picture: a clip fills the stage at its own shape,
             // so the controls are left out while one is on screen.
-            if !clip {
+            if zoom_buttons {
                 ui.add_space(8.0);
                 // Right to left: zoom in, the current scale, zoom out.
                 if theme::icon_button(

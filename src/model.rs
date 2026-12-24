@@ -3037,6 +3037,19 @@ pub struct Toast {
     pub message: String,
     pub kind: ToastKind,
     pub created: Instant,
+    /// The chat a swipe archived or took out of the archive, and which: the toast can take it back.
+    pub undo: Option<(ChatId, bool)>,
+}
+
+impl Toast {
+    /// How long an info toast stays: longer when there is something to tap.
+    pub fn lifetime(&self) -> std::time::Duration {
+        if self.undo.is_some() {
+            std::time::Duration::from_secs(5)
+        } else {
+            crate::app::INFO_TOAST_LIFETIME
+        }
+    }
 }
 
 /// A scroll request for the open chat's message list, from the keyboard.
@@ -3597,6 +3610,8 @@ pub enum Action {
         emoji: String,
     },
     SetArchived(ChatId, bool),
+    /// The same by a swipe, which is easy to do by mistake: a toast offers to take it back.
+    SwipeArchived(ChatId, bool),
     /// Leaves a group or a channel. `archive` also hides the chat in Archived.
     LeaveGroup {
         chat: ChatId,
