@@ -49,12 +49,56 @@ impl egui::plugin::Plugin for ImeEcho {
         "zapfast-ime-echo"
     }
 
-    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if !input.focused {
             self.composing = false;
         }
         input.events.retain(|event| self.keep(event));
+        ctx.data_mut(|data| data.insert_temp(composing_id(), self.composing));
     }
+}
+
+/// Whether the input method has a composition in the text field.
+fn composing_id() -> egui::Id {
+    egui::Id::unique("ime-composing")
+}
+
+/// The text around the cursor, with the byte offsets of the cursor and of the other end of the selection.
+pub type Surrounding = (String, usize, usize);
+
+/// How much of a text the input method gets on either side of the cursor, in characters. The Wayland protocol takes
+/// at most 4000 bytes, and a character has four at most.
+const AROUND: usize = 450;
+
+/// What the input method learns about the text field that has the focus. The on-screen keyboard completes and
+/// replaces words with it, and shows the text under its magnifier. `None` while a composition is in the field: the
+/// protocol wants the text without it, which is the one sent before.
+pub fn surrounding(ctx: &egui::Context, app: &crate::app::App) -> Option<Surrounding> {
+    let field = ctx.memory(|memory| memory.focused())?;
+    if ctx.data(|data| data.get_temp::<bool>(composing_id())) == Some(true) {
+        return None;
+    }
+    // The other fields are left out, among them the passwords.
+    let text = crate::ui::field_text(app, field).unwrap_or_default();
+    let range = egui::TextEdit::load_state(ctx, field)
+        .and_then(|state| state.cursor.char_range())
+        .map_or((0, 0), |range| {
+            (range.primary.index.0, range.secondary.index.0)
+        });
+    Some(around(text, range.0, range.1))
+}
+
+/// The part of `text` around the character `cursor`, with both ends of the selection in bytes of that part.
+fn around(text: &str, cursor: usize, anchor: usize) -> Surrounding {
+    let from = cursor.saturating_sub(AROUND);
+    let part: String = text.chars().skip(from).take(2 * AROUND).collect();
+    let byte = |at: usize| {
+        part.char_indices()
+            .nth(at.saturating_sub(from))
+            .map_or(part.len(), |(byte, _)| byte)
+    };
+    let (cursor, anchor) = (byte(cursor), byte(anchor));
+    (part, cursor, anchor)
 }
 
 #[cfg(test)]
@@ -70,6 +114,23 @@ mod tests {
 
     fn commit(text: &str) -> egui::Event {
         egui::Event::Ime(egui::ImeEvent::Commit(text.into()))
+    }
+
+    #[test]
+    fn the_input_method_gets_the_text_around_the_cursor() {
+        assert_eq!(
+            around("na\u{ef}ve ok", 5, 5),
+            ("na\u{ef}ve ok".into(), 6, 6)
+        );
+        assert_eq!(
+            around("na\u{ef}ve ok", 5, 2),
+            ("na\u{ef}ve ok".into(), 6, 2)
+        );
+        assert_eq!(around("", 0, 0), (String::new(), 0, 0));
+        let long = "\u{1f600}".repeat(5000);
+        let (part, cursor, anchor) = around(&long, 2500, 0);
+        assert!(part.len() <= 4000);
+        assert_eq!((cursor, anchor), (4 * AROUND, 0));
     }
 
     #[test]

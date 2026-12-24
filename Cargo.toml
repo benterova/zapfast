@@ -45,7 +45,7 @@ directories = "6"
 # feature of its own since 0.37. `persistence` stays off: eframe loads the
 # window it saved at every start even with `persist_window` off, and that file
 # opened the window where a release before 0.20 left it (#874).
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11"] }
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland"] }
 # egui 0.37 and later bundle their monochrome emoji faces only behind
 # `monochrome_emoji_fonts`. fastframe-emoji paints the colour picture over
 # their glyphs, which give each emoji its width and stand in while a picture
@@ -308,7 +308,9 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e
 # panicking (crmne/spotifast#1067).
 # On macOS a quit Apple Event's sender waits for the answer, and the held
 # letter stays out of the accent picker's choice.
-winit = { git = "https://github.com/crmne/winit", rev = "87de1de06e4561e7a77a1f05ab337fbaac4adbb9" }
+# Ours is that revision with the text around the cursor for a Wayland input
+# method, so an on-screen keyboard completes and replaces words.
+winit = { path = "../winit-tablet" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
