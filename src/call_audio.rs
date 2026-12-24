@@ -51,6 +51,14 @@ pub const SPEAKER_QUEUE: usize = 5;
 /// Silence queued ahead of the peer's audio whenever the speaker starts or runs dry, so a frame
 /// that arrives a little late plays on time instead of cutting the voice off with a click.
 const CUSHION_MS: usize = 40;
+/// How much of the peer's voice may wait in the speaker's player, in milliseconds.
+///
+/// [`SPEAKER_QUEUE`] bounds only the channel in front of the player, and the player itself takes
+/// everything. A device that keeps stopping and starting never looks stalled, but it plays less
+/// than arrives, so without this the voice falls further behind for the rest of the call.
+const LATE_MS: usize = 300;
+/// How little must be left waiting before a speaker that fell behind gets new audio again.
+const CAUGHT_UP_MS: usize = 60;
 /// How long audio that resumes after the speaker ran dry takes to fade in.
 const FADE_IN_MS: usize = 5;
 /// How long the sink may hold audio without playing any of it before the stream is restarted.
@@ -501,6 +509,7 @@ enum Sink {
         lost: bool,
         /// How many buffers were handed to the player, so the ones it finished can be counted.
         appended: u64,
+        backlog: Backlog,
     },
     /// Installed only by a test, and only while its guard lives.
     #[cfg(test)]
@@ -554,6 +563,41 @@ fn queue_frame(player: &rodio::Player, layout: Layout, mut samples: Vec<f32>) ->
     queued
 }
 
+/// Keeps the player close to the call: a speaker that fell more than [`LATE_MS`] behind gets
+/// nothing new until it has played down to [`CAUGHT_UP_MS`], which costs one short gap instead of
+/// a delay that lasts.
+#[derive(Debug, Default)]
+struct Backlog {
+    catching_up: bool,
+    /// Frames let go since the speaker last fell behind.
+    dropped: u32,
+}
+
+impl Backlog {
+    /// Queues a frame, or lets it go, and says how many buffers the player was given.
+    fn queue(&mut self, player: &rodio::Player, layout: Layout, mut samples: Vec<f32>) -> u64 {
+        let per_ms = (layout.rate as usize * usize::from(layout.channels) / 1000).max(1);
+        let waiting = player.len() * samples.len() / per_ms;
+        if !self.catching_up && waiting > LATE_MS {
+            self.catching_up = true;
+            self.dropped = 0;
+        }
+        if self.catching_up {
+            if waiting > CAUGHT_UP_MS {
+                self.dropped += 1;
+                return 0;
+            }
+            self.catching_up = false;
+            log::warn!(
+                "[CALL] the speaker fell behind; {} frames of the peer's voice were let go",
+                self.dropped
+            );
+            fade_in(&mut samples, usize::from(layout.channels), layout.rate);
+        }
+        queue_frame(player, layout, samples)
+    }
+}
+
 impl Sink {
     fn real(output: crate::audio::MixOutput) -> Self {
         let (rate, channels) = output.format();
@@ -564,6 +608,7 @@ impl Sink {
             layout: Layout { rate, channels },
             lost: false,
             appended: 0,
+            backlog: Backlog::default(),
         }
     }
 
@@ -591,9 +636,10 @@ impl Sink {
                 player,
                 layout,
                 appended,
+                backlog,
                 ..
             } => {
-                *appended += queue_frame(player, *layout, samples);
+                *appended += backlog.queue(player, *layout, samples);
                 player.play();
             }
             #[cfg(test)]
@@ -1937,6 +1983,45 @@ mod tests {
             assert!(voice[0] < 0.01, "{start}: starts at {}", voice[0]);
             assert!(voice[ramp..].iter().all(|sample| *sample == 1.0), "{start}");
         }
+    }
+
+    /// A speaker that plays only a fifth of the time, as the tablet's did while it restarted six
+    /// times a second, stays close to the call, and nothing more is lost once it plays properly.
+    #[test]
+    fn a_speaker_that_falls_behind_catches_up_again() {
+        let layout = Layout {
+            rate: 48_000,
+            channels: 1,
+        };
+        let (mixer, mut device) = rodio::mixer::mixer(
+            NonZero::new(layout.channels).unwrap(),
+            NonZero::new(layout.rate).unwrap(),
+        );
+        let player = rodio::Player::connect_new(&mixer);
+        let mut backlog = Backlog::default();
+        // 20 ms, the engine's slice.
+        let slice = vec![0.5_f32; 960];
+        for _ in 0..500 {
+            backlog.queue(&player, layout, slice.clone());
+            for _ in 0..slice.len() / 5 {
+                device.next();
+            }
+            assert!(
+                player.len() * 20 <= LATE_MS + 40,
+                "{} waiting",
+                player.len()
+            );
+        }
+        let mut lost = 0;
+        for turn in 0..100 {
+            let given = backlog.queue(&player, layout, slice.clone());
+            lost += u32::from(turn >= 20 && given == 0);
+            for _ in 0..slice.len() {
+                device.next();
+            }
+        }
+        assert_eq!(lost, 0);
+        assert!(player.len() * 20 <= CAUGHT_UP_MS + 40);
     }
 
     /// Audio that resumes after the speaker ran dry rises from silence instead of starting on a

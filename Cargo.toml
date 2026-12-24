@@ -312,6 +312,11 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e
 # method, so an on-screen keyboard completes and replaces words.
 winit = { path = "../winit-tablet" }
 
+# crmne/cpal at the revision fastframe-audio pins, without the "node.group" that
+# tied a call's speaker to the microphone's clock and made it crackle.
+[patch."https://github.com/crmne/cpal"]
+cpal = { path = "../cpal-tablet" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
 # Pauses MPRIS media players while recording or playing voice messages.
