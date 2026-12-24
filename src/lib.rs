@@ -1,5 +1,8 @@
 //! ZapFast internals exposed for diagnostics and tests.
 
+/// The name of the desktop file, which the window and the notifications carry.
+pub const APP_ID: &str = "rocks.zapfast.ZapFast";
+
 pub mod a11y;
 pub mod account;
 pub mod animation;
@@ -57,6 +60,7 @@ pub mod sticker_search;
 pub mod target;
 pub mod theme;
 pub mod timestretch;
+pub mod touch;
 pub mod transcript;
 pub mod transport;
 pub mod ui;
