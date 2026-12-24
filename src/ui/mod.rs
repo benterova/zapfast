@@ -932,7 +932,8 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                         );
                         ui.set_width(laid.size().x + 26.0 + buttons);
                         ui.horizontal(|ui| {
-                            ui.set_min_height(text.size().y.max(26.0));
+                            let least = if toast.undo.is_some() { 44.0 } else { 26.0 };
+                            ui.set_min_height(text.size().y.max(least));
                             let (icon, color) = if error {
                                 (Icon::CircleAlert, palette.danger)
                             } else {

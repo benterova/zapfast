@@ -590,11 +590,12 @@ pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
             section_button(app, ui, &palette, section, rect);
         }
     });
-    #[cfg(test)]
+    let rect = response.response.rect;
+    // The toasts keep clear of it, as of the message field.
     ui.ctx()
-        .data_mut(|data| data.insert_temp(bar_id(), response.response.rect));
-    #[cfg(not(test))]
-    let _ = response;
+        .data_mut(|data| data.insert_temp(super::composer_rect_id(), rect));
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| data.insert_temp(bar_id(), rect));
 }
 
 fn section_button(
