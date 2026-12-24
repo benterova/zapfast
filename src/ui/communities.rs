@@ -144,7 +144,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let locale = app.locale;
     if app.communities.is_empty() {
         if app.communities_loading {
-            widgets::empty_state(
+            super::chats::empty_section(
                 ui,
                 &palette,
                 Icon::Users,
@@ -152,7 +152,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                 gettext(locale, "Fetching your WhatsApp Communities and subgroups…").as_ref(),
             );
         } else {
-            widgets::empty_state(
+            super::chats::empty_section(
                 ui,
                 &palette,
                 Icon::Users,
@@ -184,7 +184,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         .collect();
 
     if communities.is_empty() {
-        widgets::empty_state(
+        super::chats::empty_section(
             ui,
             &palette,
             Icon::Search,
@@ -194,28 +194,27 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
 
-    egui::ScrollArea::vertical()
-        .id_salt("communities-list")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // Rows touch, as the chat list's do.
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut stop_index: u16 = 0;
-            for (index, community) in communities.iter().enumerate() {
-                if index > 0 {
-                    // A hairline from the text's edge parts one community
-                    // from the next.
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-                    ui.painter().hline(
-                        (rect.left() + row_layout::TEXT_LEFT)..=rect.right(),
-                        rect.center().y,
-                        Stroke::new(1.0, palette.outline),
-                    );
-                }
-                community_rows(app, ui, community, &needle, &mut stop_index);
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, "communities-list", area, |ui| {
+        super::chats::section_swipe(ui);
+        // Rows touch, as the chat list's do.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut stop_index: u16 = 0;
+        for (index, community) in communities.iter().enumerate() {
+            if index > 0 {
+                // A hairline from the text's edge parts one community
+                // from the next.
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+                ui.painter().hline(
+                    (rect.left() + row_layout::TEXT_LEFT)..=rect.right(),
+                    rect.center().y,
+                    Stroke::new(1.0, palette.outline),
+                );
             }
-        });
+            community_rows(app, ui, community, &needle, &mut stop_index);
+        }
+    });
 }
 
 fn next_stop(counter: &mut u16, make: fn(u16) -> Stop) -> Stop {

@@ -697,7 +697,7 @@ pub fn submenu<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, menu_row()), Sense::click());
     theme::reveal_focus(&response);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     note_menu_row(ui, response.id, label);
@@ -744,6 +744,11 @@ pub fn submenu<R>(
         ui.set_width(width);
         add_contents(ui)
     })
+}
+
+/// The height of a row in a menu.
+fn menu_row() -> f32 {
+    if crate::touch::tablet() { 44.0 } else { 28.0 }
 }
 
 pub fn menu_item(ui: &mut Ui, palette: &Palette, icon: Option<Icon>, label: &str) -> bool {
@@ -803,7 +808,7 @@ pub fn menu_item_focusable(
     // A disabled row still takes the click, so it does not reach a widget
     // under the menu; `Sense::CLICK` is not focusable, so Tab skips it.
     let (rect, response) = ui.allocate_exact_size(
-        vec2(width, 28.0),
+        vec2(width, menu_row()),
         if focusable {
             Sense::click()
         } else {
@@ -1212,7 +1217,7 @@ pub fn search_field(
         // which put the cross below the field's middle.
         let clear_rect = Rect::from_center_size(
             pos2(rect.right() - 17.0, rect.center().y),
-            Vec2::splat(15.0 + theme::ICON_BUTTON_PAD),
+            Vec2::splat(theme::icon_button_edge(15.0)),
         );
         let mut clear = ui.new_child(
             UiBuilder::new()
@@ -1466,12 +1471,13 @@ pub fn chip_scroll_row<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     ui.scope(|ui| {
         ui.style_mut().always_scroll_the_only_direction = true;
-        egui::ScrollArea::horizontal()
+        let id = ui.make_persistent_id(egui::IdSalt::new(id_salt));
+        let area = egui::ScrollArea::horizontal()
             .id_salt(id_salt)
             .animated(false)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, add_contents)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        crate::touch::axis::show(ui, id, egui::Vec2b::new(true, false), area, add_contents)
     })
     .inner
 }
@@ -1801,7 +1807,14 @@ fn dotted_chip(
     let dot_width = if dot.is_some() { 8.0 + gap } else { 0.0 };
     let width =
         dot_width + text.size().x + number.as_ref().map_or(0.0, |number| gap + number.size().x);
-    let (rect, response) = ui.allocate_exact_size(vec2(width + 18.0, 28.0), Sense::click());
+    let (rect, response) = {
+        let (room, height) = if crate::touch::tablet() {
+            (26.0, 38.0)
+        } else {
+            (18.0, 28.0)
+        };
+        ui.allocate_exact_size(vec2(width + room, height), Sense::click())
+    };
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
     if ui.is_rect_visible(rect) {

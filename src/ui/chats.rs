@@ -46,7 +46,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
     search_keyboard(app, ui);
     let palette = app.palette;
-    super::rail::show(app, ui, false);
+    if crate::touch::tablet() {
+        section_swiped(app, ui);
+        super::rail::bottom(app, ui);
+    } else {
+        super::rail::show(app, ui, false);
+    }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
         .show(ui, |ui| {
@@ -57,6 +62,57 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
             super::banner(app, ui);
             body(app, ui);
         });
+}
+
+fn section_swipe_id() -> egui::Id {
+    egui::Id::unique("section-swipe")
+}
+
+/// Lets a finger swipe from one section's list to the next. The chats are not among them: their rows take a swipe.
+pub(super) fn section_swipe(ui: &egui::Ui) {
+    if crate::touch::tablet() && super::narrow(ui.ctx()) {
+        crate::touch::axis::swipeable(
+            ui,
+            section_swipe_id(),
+            ui.clip_rect(),
+            crate::touch::axis::Ways::Both,
+        );
+    }
+}
+
+/// What a section without entries shows. A finger swipes from it to the next section as well.
+pub(super) fn empty_section(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    icon: Icon,
+    title: &str,
+    body: &str,
+) {
+    if !crate::touch::tablet() {
+        widgets::empty_state(ui, palette, icon, title, body);
+        return;
+    }
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, "empty-section", area, |ui| {
+        section_swipe(ui);
+        widgets::empty_state(ui, palette, icon, title, body);
+    });
+}
+
+fn section_swiped(app: &mut App, ui: &egui::Ui) {
+    if !ui.is_enabled() {
+        return;
+    }
+    let swipe = crate::touch::axis::swiped(ui.ctx(), section_swipe_id());
+    let width = ui.ctx().content_rect().width();
+    let next = swipe
+        .released
+        .filter(|speed| crate::touch::axis::carried(swipe.offset, *speed, 400.0_f32.min(width)));
+    if next.is_some()
+        && let Some(actions) = super::rail::neighbour(app, swipe.offset < 0.0)
+    {
+        app.actions.extend(actions);
+    }
 }
 
 /// What the list pane holds under its header: the chats, or on the Calls
@@ -249,7 +305,10 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                         );
                     } else {
                         // Our avatar and the account switcher are in the
-                        // rail beside the list.
+                        // rail beside the list, or here where there is none.
+                        if crate::touch::tablet() && super::narrow(ui.ctx()) {
+                            super::accounts::avatar_button(app, ui, 40.0).tab_stop(Stop::Profile);
+                        }
                         header_title(
                             ui,
                             &tab_title(app, &app.page),
@@ -404,6 +463,8 @@ enum HeaderButton {
     NewStatus,
     RefreshCommunities,
     HideList,
+    /// The lists the rail leads to besides the bottom bar's, on the tablet.
+    More,
 }
 
 /// The size of the header buttons' icons.
@@ -444,7 +505,12 @@ fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     if (calls && app.new_call) || (!calls && (app.show_starred || app.show_all_unread)) {
         return Vec::new();
     }
-    header_buttons(ctx, calls)
+    let mut buttons = header_buttons(ctx, calls);
+    if !calls && crate::touch::tablet() && super::narrow(ctx) {
+        // In place of the rail's lower half.
+        buttons.insert(0, HeaderButton::More);
+    }
+    buttons
 }
 
 /// Draws `buttons` in a right-to-left layout, with the macOS shortcuts in
@@ -522,6 +588,17 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                     app.actions.push(Action::RefreshCommunities);
                 }
             }
+            HeaderButton::More => {
+                let more = theme::icon_button(
+                    ui,
+                    Icon::Ellipsis,
+                    HEADER_ICON,
+                    palette.secondary,
+                    palette.text,
+                    crate::i18n::gettext(app.locale, "More").as_ref(),
+                );
+                super::rail::more_menu(app, &more);
+            }
             HeaderButton::HideList => {
                 let tooltip = if macos {
                     crate::i18n::gettext(app.locale, "Hide the chat list (⌘B)")
@@ -550,7 +627,7 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
 fn header_buttons_width(ui: &egui::Ui, buttons: &[HeaderButton]) -> f32 {
     row_width(
         buttons.len(),
-        HEADER_ICON + theme::ICON_BUTTON_PAD,
+        theme::icon_button_edge(HEADER_ICON),
         ui.spacing().item_spacing.x,
     )
 }
@@ -1332,30 +1409,32 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     } else {
         0.0
     };
-    let output = scroll_area.show_rows(ui, row_height, total, |ui, range| {
-        if carried != 0.0 {
-            ui.scroll_with_delta_animation(
-                vec2(0.0, carried),
-                egui::style::ScrollAnimation::none(),
-            );
-        }
-        for index in range {
-            let chat = &app.chats[order[index]].clone();
-            // Key by chat so an open menu survives list reordering.
-            let response = ui
-                .push_id(("chat", &chat.id), |ui| row(app, ui, chat))
-                .inner;
-            // Store the row rect for interaction tests.
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(chat_row_id(&chat.id), response.rect));
-            #[cfg(test)]
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(chat_row_id(&chat.id).with("widget"), response.id);
-            });
-            if response.clicked() && !app.show_archived {
-                app.actions.push(Action::KeepUnread(chat.id.clone()));
+    let output = crate::touch::axis::page(ui, list_id, |ui| {
+        scroll_area.show_rows(ui, row_height, total, |ui, range| {
+            if carried != 0.0 {
+                ui.scroll_with_delta_animation(
+                    vec2(0.0, carried),
+                    egui::style::ScrollAnimation::none(),
+                );
             }
-        }
+            for index in range {
+                let chat = &app.chats[order[index]].clone();
+                // Key by chat so an open menu survives list reordering.
+                let response = ui
+                    .push_id(("chat", &chat.id), |ui| row(app, ui, chat))
+                    .inner;
+                // Store the row rect for interaction tests.
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(chat_row_id(&chat.id), response.rect));
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(chat_row_id(&chat.id).with("widget"), response.id);
+                });
+                if response.clicked() && !app.show_archived {
+                    app.actions.push(Action::KeepUnread(chat.id.clone()));
+                }
+            }
+        })
     });
     if !copy {
         ui.ctx()
@@ -1481,10 +1560,13 @@ fn locked_list(app: &mut App, ui: &mut egui::Ui) {
         scroll_area = scroll_area.vertical_scroll_offset(offset);
         app.scroll_chat_into_view = None;
     }
-    scroll_area.show_rows(ui, theme::ROW_HEIGHT, chats.len(), |ui, range| {
-        for chat in &chats[range] {
-            ui.push_id(("chat", &chat.id), |ui| row(app, ui, chat));
-        }
+    let id = ui.make_persistent_id(egui::IdSalt::new("locked-chats"));
+    crate::touch::axis::page(ui, id, |ui| {
+        scroll_area.show_rows(ui, theme::ROW_HEIGHT, chats.len(), |ui, range| {
+            for chat in &chats[range] {
+                ui.push_id(("chat", &chat.id), |ui| row(app, ui, chat));
+            }
+        })
     });
 }
 
@@ -1531,80 +1613,78 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical()
-        .id_salt("search-results")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if !chat_order.is_empty() {
-                section(ui, &palette, &crate::i18n::gettext(locale, "Chats"));
-                for &index in &chat_order {
-                    let id = app.chats[index].id.clone();
-                    let reveal = ui.is_enabled()
-                        && app.scroll_chat_into_view.as_deref() == Some(id.as_str());
-                    // A letter matches most chats. Laying every one of them
-                    // out makes the whole window slow while the search is
-                    // open, so a row nothing would show keeps its height and
-                    // nothing else. The row reached with the arrows is always
-                    // laid out, so it can ask to be scrolled to.
-                    if !reveal && offscreen(ui, theme::ROW_HEIGHT) {
-                        // Out of the layout, like the virtualized chat list,
-                        // but still announced: a screen reader keeps reading
-                        // the results as it does everywhere else.
-                        let title = app
-                            .chat_title_without_phone(&app.chats[index])
-                            .unwrap_or_else(|| {
-                                format!("+{}", app.chats[index].phone().unwrap_or_default())
-                            });
-                        let announcement = unread_announcement(locale, &title, &app.chats[index]);
-                        ui.push_id(("chat", &id), |ui| {
-                            let (_, placed) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), theme::ROW_HEIGHT),
-                                Sense::click(),
-                            );
-                            placed.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    ui.is_enabled(),
-                                    announcement.as_str(),
-                                )
-                            });
-                            // A screen reader can activate the node: open the
-                            // chat as a click on a drawn row does.
-                            if placed.clicked() {
-                                app.actions.push(Action::OpenChat(id.clone()));
-                            }
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, "search-results", area, |ui| {
+        if !chat_order.is_empty() {
+            section(ui, &palette, &crate::i18n::gettext(locale, "Chats"));
+            for &index in &chat_order {
+                let id = app.chats[index].id.clone();
+                let reveal =
+                    ui.is_enabled() && app.scroll_chat_into_view.as_deref() == Some(id.as_str());
+                // A letter matches most chats. Laying every one of them
+                // out makes the whole window slow while the search is
+                // open, so a row nothing would show keeps its height and
+                // nothing else. The row reached with the arrows is always
+                // laid out, so it can ask to be scrolled to.
+                if !reveal && offscreen(ui, theme::ROW_HEIGHT) {
+                    // Out of the layout, like the virtualized chat list,
+                    // but still announced: a screen reader keeps reading
+                    // the results as it does everywhere else.
+                    let title = app
+                        .chat_title_without_phone(&app.chats[index])
+                        .unwrap_or_else(|| {
+                            format!("+{}", app.chats[index].phone().unwrap_or_default())
                         });
-                        continue;
-                    }
-                    let chat = app.chats[index].clone();
-                    let response = ui
-                        .push_id(("chat", &chat.id), |ui| row(app, ui, &chat))
-                        .inner;
-                    if reveal {
-                        response.scroll_to_me(None);
-                        app.scroll_chat_into_view = None;
-                    }
-                }
-            }
-            if !hits.is_empty() {
-                section(ui, &palette, &crate::i18n::gettext(locale, "Messages"));
-                for hit in &hits {
-                    ui.push_id(("hit", &hit.chat, &hit.id), |ui| hit_row(app, ui, hit));
-                }
-            }
-            if !contacts.is_empty() || offer_self {
-                section(ui, &palette, &crate::i18n::gettext(locale, "Contacts"));
-                if offer_self {
-                    ui.push_id("self", |ui| self_row(app, ui));
-                }
-                for contact in &contacts {
-                    ui.push_id(("contact", &contact.id), |ui| {
-                        contact_row(app, ui, &contact.id, false)
+                    let announcement = unread_announcement(locale, &title, &app.chats[index]);
+                    ui.push_id(("chat", &id), |ui| {
+                        let (_, placed) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), theme::ROW_HEIGHT),
+                            Sense::click(),
+                        );
+                        placed.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                ui.is_enabled(),
+                                announcement.as_str(),
+                            )
+                        });
+                        // A screen reader can activate the node: open the
+                        // chat as a click on a drawn row does.
+                        if placed.clicked() {
+                            app.actions.push(Action::OpenChat(id.clone()));
+                        }
                     });
+                    continue;
+                }
+                let chat = app.chats[index].clone();
+                let response = ui
+                    .push_id(("chat", &chat.id), |ui| row(app, ui, &chat))
+                    .inner;
+                if reveal {
+                    response.scroll_to_me(None);
+                    app.scroll_chat_into_view = None;
                 }
             }
-            ui.add_space(8.0);
-        });
+        }
+        if !hits.is_empty() {
+            section(ui, &palette, &crate::i18n::gettext(locale, "Messages"));
+            for hit in &hits {
+                ui.push_id(("hit", &hit.chat, &hit.id), |ui| hit_row(app, ui, hit));
+            }
+        }
+        if !contacts.is_empty() || offer_self {
+            section(ui, &palette, &crate::i18n::gettext(locale, "Contacts"));
+            if offer_self {
+                ui.push_id("self", |ui| self_row(app, ui));
+            }
+            for contact in &contacts {
+                ui.push_id(("contact", &contact.id), |ui| {
+                    contact_row(app, ui, &contact.id, false)
+                });
+            }
+        }
+        ui.add_space(8.0);
+    });
 }
 
 /// Whether a row of `height` about to be laid out at the cursor lies
@@ -1868,7 +1948,105 @@ fn person_row(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// How far a chat's row goes before letting go does something, and how far it can go.
+const SWIPE_REACHED: f32 = 84.0;
+const SWIPE_FARTHEST: f32 = 120.0;
+
+/// The swipeable of a chat's row, for tests.
+pub(crate) fn row_swipe_id(chat: &str) -> egui::Id {
+    egui::Id::unique(("chat-row-swipe", chat))
+}
+
+/// A chat's row, which a finger swipes to the left to archive the chat and to the right to mark it read or unread.
 fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+    use crate::touch::axis;
+    let place = Rect::from_min_size(
+        ui.cursor().min,
+        vec2(ui.available_width(), theme::ROW_HEIGHT),
+    );
+    let id = row_swipe_id(&chat.id);
+    let swipe = if crate::touch::tablet() {
+        axis::swipeable(ui, id, place, axis::Ways::Both)
+    } else {
+        axis::Swipe::default()
+    };
+    if swipe.offset == 0.0 {
+        return row_contents(app, ui, chat);
+    }
+    let palette = app.palette;
+    let reached = swipe.offset.abs() >= SWIPE_REACHED;
+    let archives = swipe.offset < 0.0;
+    if let Some(speed) = swipe.released
+        && (reached || axis::carried(swipe.offset, speed, 2.0 * place.width()))
+    {
+        app.actions.push(if archives {
+            Action::SetArchived(chat.id.clone(), !chat.archived)
+        } else if chat.looks_unread() {
+            Action::MarkRead(chat.id.clone())
+        } else {
+            Action::MarkUnread(chat.id.clone())
+        });
+    }
+    let offset = swipe.offset.clamp(-SWIPE_FARTHEST, SWIPE_FARTHEST);
+    let (icon, label) = if archives {
+        let label = if chat.archived {
+            crate::i18n::gettext(app.locale, "Unarchive")
+        } else {
+            crate::i18n::gettext(app.locale, "Archive")
+        };
+        (Icon::Archive, label)
+    } else if chat.looks_unread() {
+        let label = crate::i18n::gettext(app.locale, "Mark as read");
+        (Icon::CheckCheck, label)
+    } else {
+        let label = crate::i18n::gettext(app.locale, "Mark as unread");
+        (Icon::MessageCircle, label)
+    };
+    let (fill, ink) = if reached {
+        (palette.accent, palette.on_accent)
+    } else {
+        (palette.surface_active, palette.secondary)
+    };
+    let uncovered = if archives {
+        place.with_min_x(place.right() + offset)
+    } else {
+        place.with_max_x(place.left() + offset)
+    };
+    let painter = ui
+        .painter()
+        .with_clip_rect(uncovered.intersect(ui.clip_rect()));
+    painter.rect_filled(place, 0.0, fill);
+    // In the middle of the gap once it is wide enough for the words.
+    let middle = offset.abs().max(SWIPE_REACHED) / 2.0;
+    let x = if archives {
+        place.right() - middle
+    } else {
+        place.left() + middle
+    };
+    let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    label_ui.set_clip_rect(uncovered.intersect(ui.clip_rect()));
+    theme::paint_icon(
+        &label_ui,
+        icon,
+        Rect::from_center_size(pos2(x, place.center().y - 9.0), Vec2::splat(22.0)),
+        22.0,
+        ink,
+    );
+    painter.text(
+        pos2(x, place.center().y + 15.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        theme::medium(11.0),
+        ink,
+    );
+    ui.with_visual_transform(
+        egui::emath::TSTransform::from_translation(vec2(offset, 0.0)),
+        |ui| row_contents(app, ui, chat),
+    )
+    .inner
+}
+
+fn row_contents(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     let palette = app.palette;
     let locale = app.locale;
     let title = app.chat_title(chat);
@@ -2308,7 +2486,7 @@ pub fn compact_chat_id(chat: &str) -> egui::Id {
 /// list is hidden. On macOS the traffic lights reach past it, over the
 /// header beside it.
 pub fn compact_width(_ctx: &egui::Context) -> f32 {
-    super::rail::WIDTH
+    super::rail::width()
 }
 
 /// The rail's avatars while the list is hidden: the chats the full list
@@ -3762,7 +3940,7 @@ mod tests {
         let (_directory, _app, _ids, ctx) = rail_app(0);
         let rail = Rect::from_min_size(
             egui::Pos2::ZERO,
-            vec2(super::super::rail::WIDTH, COMPACT_CELL),
+            vec2(super::super::rail::width(), COMPACT_CELL),
         );
         let avatar = Rect::from_center_size(rail.center(), Vec2::splat(COMPACT_AVATAR));
         let mut width = 0.0;

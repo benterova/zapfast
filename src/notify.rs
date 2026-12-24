@@ -539,8 +539,8 @@ fn deliver(
     let client = match CLIENT.get_or_init(|| {
         Client::new(
             App::new(notification_app_id(), "ZapFast")
-                .desktop_entry("zapfast")
-                .icon("zapfast")
+                .desktop_entry(crate::APP_ID)
+                .icon(crate::APP_ID)
                 // ZapFast's green, the theme's accent, behind the logo on
                 // Windows toasts, so Windows 11's dark theme leaves it as drawn.
                 .logo(

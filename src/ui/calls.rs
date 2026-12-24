@@ -217,7 +217,13 @@ fn history(app: &mut App, ui: &mut egui::Ui) {
         Frame::new()
             .inner_margin(Margin::symmetric(24, 0))
             .show(ui, |ui| {
-                widgets::empty_state(ui, &palette, Icon::Phone, title.as_ref(), body.as_ref());
+                super::chats::empty_section(
+                    ui,
+                    &palette,
+                    Icon::Phone,
+                    title.as_ref(),
+                    body.as_ref(),
+                );
             });
         return;
     }
@@ -231,7 +237,7 @@ fn history(app: &mut App, ui: &mut egui::Ui) {
         Frame::new()
             .inner_margin(Margin::symmetric(24, 0))
             .show(ui, |ui| {
-                widgets::empty_state(
+                super::chats::empty_section(
                     ui,
                     &palette,
                     Icon::PhoneMissed,
@@ -248,27 +254,26 @@ fn history(app: &mut App, ui: &mut egui::Ui) {
         .map(|row| row.into_iter().cloned().collect())
         .collect();
     let mut actions = Vec::new();
-    egui::ScrollArea::vertical()
-        .id_salt("call-history")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if rows.is_empty() {
-                ui.add_space(12.0);
-                ui.vertical_centered(|ui| {
-                    theme::text(
-                        ui,
-                        gettext(app.locale, "No matching calls"),
-                        theme::regular(13.0),
-                        palette.secondary,
-                    );
-                });
-            }
-            for row in &rows {
-                history_row(app, ui, row, &mut actions);
-            }
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, "call-history", area, |ui| {
+        super::chats::section_swipe(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if rows.is_empty() {
             ui.add_space(12.0);
-        });
+            ui.vertical_centered(|ui| {
+                theme::text(
+                    ui,
+                    gettext(app.locale, "No matching calls"),
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+            });
+        }
+        for row in &rows {
+            history_row(app, ui, row, &mut actions);
+        }
+        ui.add_space(12.0);
+    });
     app.actions.extend(actions);
 }
 
@@ -597,39 +602,37 @@ fn new_call_list(app: &mut App, ui: &mut egui::Ui) {
         Vec::new()
     };
     let mut actions = Vec::new();
-    egui::ScrollArea::vertical()
-        .id_salt("new-call-contacts")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if !frequent.is_empty() {
-                section(ui, &palette, &gettext(app.locale, "Frequently contacted"));
-                for chat in &frequent {
-                    ui.push_id(("frequent", chat), |ui| {
-                        person(app, ui, chat, &mut actions);
-                    });
-                }
-            }
-            if contacts.is_empty() {
-                ui.add_space(12.0);
-                ui.vertical_centered(|ui| {
-                    theme::text(
-                        ui,
-                        gettext(app.locale, "No matching contacts"),
-                        theme::regular(13.0),
-                        palette.secondary,
-                    );
-                });
-            } else {
-                section(ui, &palette, &gettext(app.locale, "All contacts"));
-            }
-            for contact in &contacts {
-                ui.push_id(contact, |ui| {
-                    person(app, ui, contact, &mut actions);
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, "new-call-contacts", area, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if !frequent.is_empty() {
+            section(ui, &palette, &gettext(app.locale, "Frequently contacted"));
+            for chat in &frequent {
+                ui.push_id(("frequent", chat), |ui| {
+                    person(app, ui, chat, &mut actions);
                 });
             }
+        }
+        if contacts.is_empty() {
             ui.add_space(12.0);
-        });
+            ui.vertical_centered(|ui| {
+                theme::text(
+                    ui,
+                    gettext(app.locale, "No matching contacts"),
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+            });
+        } else {
+            section(ui, &palette, &gettext(app.locale, "All contacts"));
+        }
+        for contact in &contacts {
+            ui.push_id(contact, |ui| {
+                person(app, ui, contact, &mut actions);
+            });
+        }
+        ui.add_space(12.0);
+    });
     if !actions.is_empty() {
         actions.push(Action::ShowNewCall(false));
     }

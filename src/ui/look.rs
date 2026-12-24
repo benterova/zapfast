@@ -102,12 +102,13 @@ fn shape(palette: &Palette) -> Shape {
     };
     // Menus and egui's labels read 13.5-point regular text.
     shape.type_scale.body = TypeStyle::new(13.5, Weight::Regular);
+    let tablet = crate::touch::tablet();
     shape.metrics.menu = MenuMetrics {
-        row_height: MENU_ROW,
-        small_row_height: 24.0,
+        row_height: crate::touch::target(MENU_ROW),
+        small_row_height: if tablet { 44.0 } else { 24.0 },
         label_height: MENU_ROW,
         // egui's item spacing, which ZapFast's menu rows always had.
-        row_gap: 6.0,
+        row_gap: if tablet { 0.0 } else { 6.0 },
         padding: 6.0,
         inset: 10.0,
         icon: 16.0,
@@ -124,8 +125,13 @@ fn shape(palette: &Palette) -> Shape {
 /// fastframe-ui sizes them as the icon with the padding of
 /// [`Size::Medium`] round it: [`theme::ICON_BUTTON_PAD`].
 fn controls() -> ControlSizes {
+    let heights = if crate::touch::tablet() {
+        PerSize::new(36.0, 40.0, 44.0, 48.0)
+    } else {
+        PerSize::new(26.0, 28.0, 30.0, 32.0)
+    };
     ControlSizes {
-        heights: PerSize::new(26.0, 28.0, 30.0, 32.0),
+        heights,
         paddings: PerSize::new(12.0, 12.0, 12.0, 18.0),
         text_sizes: PerSize::all(13.0),
         icon_sizes: PerSize::all(16.0),

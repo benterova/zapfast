@@ -232,70 +232,69 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         TITLE_MIN_CONTENT,
     );
-    egui::ScrollArea::vertical()
-        .id_salt("settings")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // The column keeps a readable width and sits in the middle of a
-            // wide window instead of leaving the space on its right empty.
-            let full = ui.available_width();
-            let width = (full - 2.0 * SIDE_MARGIN).clamp(0.0, COLUMN_WIDTH);
-            let column = Rect::from_min_size(
-                ui.cursor().min + vec2((full - width) / 2.0, TOP_MARGIN),
-                vec2(width, ui.available_height()),
-            );
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(column)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_width(width);
-                    ui.add_space(room.top);
-                    ui.horizontal(|ui| {
-                        ui.add_space(room.left);
-                        if theme::icon_button(
-                            ui,
-                            Icon::ArrowLeft,
-                            20.0,
-                            palette.secondary,
-                            palette.text,
-                            crate::i18n::gettext(app.locale, "Back (Esc)").as_ref(),
-                        )
-                        .clicked()
-                        {
-                            app.actions.push(Action::Open(Page::Chats));
-                        }
-                        theme::text(
-                            ui,
-                            crate::i18n::gettext(locale, "Settings"),
-                            theme::bold(24.0),
-                            palette.text,
-                        );
-                    });
-                    ui.add_space(14.0);
-                    search(app, ui);
-                    ui.add_space(6.0);
-                    let filter = Filter::new(&app.settings_search);
-                    let mut found = false;
-                    for section in sections(app) {
-                        found |= section.show(ui, app, &filter);
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, "settings", area, |ui| {
+        super::back_swipe_target(ui);
+        // The column keeps a readable width and sits in the middle of a
+        // wide window instead of leaving the space on its right empty.
+        let full = ui.available_width();
+        let width = (full - 2.0 * SIDE_MARGIN).clamp(0.0, COLUMN_WIDTH);
+        let column = Rect::from_min_size(
+            ui.cursor().min + vec2((full - width) / 2.0, TOP_MARGIN),
+            vec2(width, ui.available_height()),
+        );
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(column)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_width(width);
+                ui.add_space(room.top);
+                ui.horizontal(|ui| {
+                    ui.add_space(room.left);
+                    if theme::icon_button(
+                        ui,
+                        Icon::ArrowLeft,
+                        20.0,
+                        palette.secondary,
+                        palette.text,
+                        crate::i18n::gettext(app.locale, "Back (Esc)").as_ref(),
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::Open(Page::Chats));
                     }
-                    if !found {
-                        ui.add_space(24.0);
-                        theme::paragraph(
-                            ui,
-                            crate::i18n::gettext(locale, "No settings match “{query}”.")
-                                .replace("{query}", app.settings_search.trim()),
-                            theme::regular(14.0),
-                            palette.secondary,
-                        );
-                    }
-                },
-            );
-            ui.add_space(TOP_MARGIN);
-        });
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(locale, "Settings"),
+                        theme::bold(24.0),
+                        palette.text,
+                    );
+                });
+                ui.add_space(14.0);
+                search(app, ui);
+                ui.add_space(6.0);
+                let filter = Filter::new(&app.settings_search);
+                let mut found = false;
+                for section in sections(app) {
+                    found |= section.show(ui, app, &filter);
+                }
+                if !found {
+                    ui.add_space(24.0);
+                    theme::paragraph(
+                        ui,
+                        crate::i18n::gettext(locale, "No settings match “{query}”.")
+                            .replace("{query}", app.settings_search.trim()),
+                        theme::regular(14.0),
+                        palette.secondary,
+                    );
+                }
+            },
+        );
+        ui.add_space(TOP_MARGIN);
+    });
 }
 
 /// Widest the settings column grows.
@@ -737,14 +736,25 @@ fn sections(app: &App) -> Vec<Section> {
     } else {
         system.toggle(
             translated(locale, "Keep running when the window closes"),
-            keyed(translated(locale, "Quit from the tray or with Ctrl+Q.")),
+            if crate::touch::tablet() {
+                translated(
+                    locale,
+                    "New messages keep arriving. Otherwise closing the window ends ZapFast.",
+                )
+            } else {
+                keyed(translated(locale, "Quit from the tray or with Ctrl+Q."))
+            },
             |settings| &mut settings.keep_running_in_background,
         );
     }
     if app.start_with_system.is_some() {
         system.row(
             translated(locale, "Start at login"),
-            translated(locale, "Starts in the tray, without a window."),
+            if crate::touch::tablet() {
+                translated(locale, "Starts without a window, for new messages.")
+            } else {
+                translated(locale, "Starts in the tray, without a window.")
+            },
             move |ui, app| {
                 let Some(mut enabled) = app.start_with_system else {
                     return;
@@ -766,15 +776,16 @@ fn sections(app: &App) -> Vec<Section> {
             },
         );
     }
-    system.toggle(
-        translated(locale, "Check for updates"),
-        translated(
-            locale,
-            "Asks GitHub once a day, sending only the ZapFast version.",
-        ),
-        |settings| &mut settings.check_for_updates,
-    );
-    system.toggle(
+    if crate::updates::ENABLED {
+        system.toggle(
+            translated(locale, "Check for updates"),
+            translated(
+                locale,
+                "Asks GitHub once a day, sending only the ZapFast version.",
+            ),
+            |settings| &mut settings.check_for_updates,
+        );
+        system.toggle(
         translated(locale, "Download updates automatically"),
         translated(
             locale,
@@ -782,6 +793,7 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.download_updates_automatically,
     );
+    }
     let environment = app
         .settings
         .proxy
@@ -1703,8 +1715,9 @@ const ACCOUNT_NAME_MIN: f32 = 200.0;
 const ACCOUNT_PENCIL: f32 = 15.0;
 const ACCOUNT_PENCIL_GAP: f32 = 6.0;
 /// What the pencil takes from the name's row: its button and the gap.
-pub(crate) const ACCOUNT_PENCIL_ROOM: f32 =
-    ACCOUNT_PENCIL + theme::ICON_BUTTON_PAD + ACCOUNT_PENCIL_GAP;
+pub(crate) fn account_pencil_room() -> f32 {
+    theme::icon_button_edge(ACCOUNT_PENCIL) + ACCOUNT_PENCIL_GAP
+}
 
 /// The buttons under our profile, left to right, each with what it does.
 /// With other numbers here, unlinking this one also takes it off the
@@ -1816,7 +1829,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
                 // A long name is cut short of the pencil, so the pair stays
                 // inside the room the buttons leave it.
                 ui.scope(|ui| {
-                    ui.set_max_width((name_width - ACCOUNT_PENCIL_ROOM).max(0.0));
+                    ui.set_max_width((name_width - account_pencil_room()).max(0.0));
                     theme::text(ui, shown, theme::semibold(16.0), palette.text);
                 });
                 if theme::icon_button(

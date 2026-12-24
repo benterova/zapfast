@@ -7,6 +7,8 @@ pub mod tour;
 mod focus_trace;
 #[cfg(test)]
 mod perf;
+#[cfg(test)]
+mod tablet_tests;
 
 use std::collections::HashMap;
 
@@ -24834,7 +24836,7 @@ mod tests {
                     let edge = button.left() - (12.0 + 15.0 + 6.0);
                     if button.y_range().intersects(named.y_range()) {
                         assert!(
-                            edge >= named.right() + crate::ui::settings::ACCOUNT_PENCIL_ROOM,
+                            edge >= named.right() + crate::ui::settings::account_pencil_room(),
                             "{locale:?} at {width}: {label:?} from {edge} leaves the pencil after {named:?} no room"
                         );
                     }

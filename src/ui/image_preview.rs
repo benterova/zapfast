@@ -123,8 +123,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 preview.path()
             }
             .map(Path::to_path_buf);
+            let swipe = viewer_swipe(ui, stage, strip, clip || preview.is_fit(), &mut actions);
             // The picture on screen, and the part of the stage a click beside
             // it closes the viewer from.
+            let layer = body.layer_id();
+            let first = body
+                .ctx()
+                .graphics(|graphics| graphics.get(layer).map(|list| list.next_idx()));
             let drawn = if clip {
                 video(
                     app,
@@ -151,6 +156,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     &mut actions,
                 )
             };
+            if swipe != Vec2::ZERO
+                && let Some(first) = first
+            {
+                ui.ctx().graphics_mut(|graphics| {
+                    let list = graphics.entry(layer);
+                    let end = list.next_idx();
+                    let moved = egui::emath::TSTransform::from_translation(swipe);
+                    list.transform_range(first, end, moved);
+                });
+            }
             if let Some((drawn, field)) = drawn {
                 field_click(ui, field, drawn, &mut actions);
             }
@@ -176,6 +191,106 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     app.image_preview = Some(preview);
     app.viewer_media = album;
     app.actions.extend(actions);
+}
+
+/// How much larger a picture gets with a double tap.
+const TAP_ZOOM: f32 = 2.5;
+
+/// How far a picture is swiped before letting go shows the next one or closes the viewer, in points.
+const SWIPE_STEP: f32 = 60.0;
+const SWIPE_CLOSE: f32 = 110.0;
+/// A flick needs less, at this many points a second.
+const SWIPE_FLICK: f32 = 700.0;
+
+/// What a finger that let go after `moved` with `velocity` asks for: another picture, or an end.
+fn swipe_action(moved: Vec2, velocity: Vec2, across: bool, album: bool) -> Option<Action> {
+    if across {
+        let far = moved.x.abs() > SWIPE_STEP;
+        let flick = velocity.x.abs() > SWIPE_FLICK && velocity.x * moved.x > 0.0;
+        // To the left brings the next one, as turning a page does.
+        (album && (far || flick)).then(|| Action::ViewerStep(if moved.x < 0.0 { 1 } else { -1 }))
+    } else {
+        let far = moved.y > SWIPE_CLOSE;
+        let flick = velocity.y > SWIPE_FLICK && moved.y > 20.0;
+        (far || flick).then_some(Action::CloseImagePreview)
+    }
+}
+
+/// Follows a finger that swipes a picture as a whole: sideways to the next one, down to close. Returns how far the
+/// picture is from its place. A zoomed picture is panned instead, and two fingers zoom.
+fn viewer_swipe(
+    ui: &mut egui::Ui,
+    stage: Rect,
+    album: bool,
+    whole: bool,
+    actions: &mut Vec<Action>,
+) -> Vec2 {
+    use crate::touch::axis::{Axis, SLOP, decide};
+    if !crate::touch::active(ui.ctx()) {
+        return Vec2::ZERO;
+    }
+    let id = egui::Id::unique("viewer-swipe");
+    let axis_id = id.with("axis");
+    let back_id = id.with("back");
+    let time = ui.input(|input| input.time);
+    // Behind the picture, whose taps and long touches stay its own.
+    let response = whole.then(|| ui.interact(stage, id, Sense::drag()));
+    let two = ui.input(|input| input.multi_touch().is_some());
+    let finger = ui.input(|input| input.pointer.press_origin().zip(input.pointer.latest_pos()));
+    if let Some(response) = &response
+        && response.dragged()
+        && !two
+        && let Some((origin, at)) = finger
+    {
+        let moved = at - origin;
+        let axis = ui
+            .ctx()
+            .data(|data| data.get_temp::<Axis>(axis_id))
+            .or_else(|| decide(moved));
+        let Some(axis) = axis else {
+            return Vec2::ZERO;
+        };
+        // Without the distance that decided it, so nothing jumps.
+        let less = |by: f32| by.signum() * (by.abs() - SLOP).max(0.0);
+        let offset = match axis {
+            Axis::Row if album => vec2(less(moved.x), 0.0),
+            Axis::Row => vec2(less(moved.x) * 0.3, 0.0),
+            Axis::Page => vec2(0.0, less(moved.y).max(0.0)),
+        };
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(axis_id, axis);
+            data.insert_temp(back_id, (offset, time));
+        });
+        return offset;
+    }
+    let axis = ui.ctx().data_mut(|data| {
+        let axis = data.get_temp::<Axis>(axis_id);
+        data.remove::<Axis>(axis_id);
+        axis
+    });
+    let Some((from, since)) = ui.ctx().data(|data| data.get_temp::<(Vec2, f64)>(back_id)) else {
+        return Vec2::ZERO;
+    };
+    if let Some(axis) = axis
+        && !two
+        && response.is_some_and(|response| response.drag_stopped())
+    {
+        let velocity = ui.input(|input| input.pointer.velocity());
+        if let Some(action) = swipe_action(from, velocity, axis == Axis::Row, album) {
+            actions.push(action);
+            ui.ctx()
+                .data_mut(|data| data.remove::<(Vec2, f64)>(back_id));
+            return from;
+        }
+    }
+    let part = ((time - since) / 0.17) as f32;
+    if part >= 1.0 {
+        ui.ctx()
+            .data_mut(|data| data.remove::<(Vec2, f64)>(back_id));
+        return Vec2::ZERO;
+    }
+    ui.ctx().request_repaint();
+    from * (1.0 - part.max(0.0)).powi(3)
 }
 
 /// Header, stage and album strip across the window, top to bottom. Without an
@@ -744,7 +859,18 @@ fn still(
             // the middle: the offset is stored for the next frame, which lays
             // out the new size.
             if let Some(pos) = double_clicked {
-                if preview.is_fit() {
+                if preview.is_fit() && crate::touch::active(ui.ctx()) {
+                    // A finger zooms in where it taps, whatever the picture's own size is: a small one would not
+                    // grow otherwise, and a large one would grow out of sight.
+                    preview.zoom_by(TAP_ZOOM);
+                    let zoomed = display_size(texture.size, canvas, false, preview.zoom());
+                    let at = pos - stage.min;
+                    let offset = output.state.clamped_offset();
+                    let anchored =
+                        crate::image_preview::anchored_offset(canvas, size, zoomed, offset, at, at);
+                    crate::ui::widgets::scroll_offset_later(ui.ctx(), scroll_id, anchored);
+                    ui.ctx().request_repaint();
+                } else if preview.is_fit() {
                     let anchored = crate::image_preview::anchored_offset(
                         canvas,
                         size,
@@ -1070,65 +1196,63 @@ fn strip_bar(
         scroll.bar_outer_margin = 2.0;
         scroll.foreground_color = true;
     }
-    egui::ScrollArea::horizontal()
-        .id_salt("viewer-strip")
-        .auto_shrink([false, false])
-        .show(&mut child, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.set_min_height(THUMB);
-                ui.add_space(pad);
-                for (index, item) in album.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(STRIP_GAP);
-                    }
-                    let (thumb_rect, response) =
-                        ui.allocate_exact_size(Vec2::splat(THUMB), Sense::click());
-                    if moved && is_current(item) {
-                        // Keep the picture being looked at in the middle of the
-                        // strip as the album is stepped through.
-                        ui.scroll_to_rect_animation(
-                            thumb_rect,
-                            Some(egui::Align::Center),
-                            egui::style::ScrollAnimation::none(),
-                        );
-                    }
-                    if ui.is_rect_visible(thumb_rect) {
-                        thumb(ui, &palette, chat, item, thumb_rect, is_current(item));
-                    }
-                    // Custom-painted and clickable, so it needs the same focus
-                    // reveal and label every other custom control registers.
-                    // The kind is looked up on its own so both literals stay
-                    // direct arguments of `gettext` and the extractor emits
-                    // them; picking between them inside the call hides both.
-                    let kind = if item.video {
-                        crate::i18n::gettext(app.locale, "Video")
-                    } else {
-                        crate::i18n::gettext(app.locale, "Photo")
-                    };
-                    let label = format!("{} {}", kind, index + 1);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::Button,
-                            ui.is_enabled(),
-                            is_current(item),
-                            &label,
-                        )
-                    });
-                    theme::reveal_focus(&response);
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        actions.push(Action::ViewImage {
-                            message: item.id.clone(),
-                            card: item.card,
-                        });
-                    }
+    let area = egui::ScrollArea::horizontal().auto_shrink([false, false]);
+    crate::touch::axis::row(&mut child, "viewer-strip", area, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.set_min_height(THUMB);
+            ui.add_space(pad);
+            for (index, item) in album.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(STRIP_GAP);
                 }
-                ui.add_space(pad);
-            });
+                let (thumb_rect, response) =
+                    ui.allocate_exact_size(Vec2::splat(THUMB), Sense::click());
+                if moved && is_current(item) {
+                    // Keep the picture being looked at in the middle of the
+                    // strip as the album is stepped through.
+                    ui.scroll_to_rect_animation(
+                        thumb_rect,
+                        Some(egui::Align::Center),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                }
+                if ui.is_rect_visible(thumb_rect) {
+                    thumb(ui, &palette, chat, item, thumb_rect, is_current(item));
+                }
+                // Custom-painted and clickable, so it needs the same focus
+                // reveal and label every other custom control registers.
+                // The kind is looked up on its own so both literals stay
+                // direct arguments of `gettext` and the extractor emits
+                // them; picking between them inside the call hides both.
+                let kind = if item.video {
+                    crate::i18n::gettext(app.locale, "Video")
+                } else {
+                    crate::i18n::gettext(app.locale, "Photo")
+                };
+                let label = format!("{} {}", kind, index + 1);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        is_current(item),
+                        &label,
+                    )
+                });
+                theme::reveal_focus(&response);
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    actions.push(Action::ViewImage {
+                        message: item.id.clone(),
+                        card: item.card,
+                    });
+                }
+            }
+            ui.add_space(pad);
         });
+    });
 }
 
 /// Where a strip tile's picture comes from.
@@ -1479,6 +1603,10 @@ fn navigation_overlay(
         return;
     }
     if ui.input(|input| input.pointer.hover_pos()).is_none() || !ui.rect_contains_pointer(band) {
+        return;
+    }
+    // A finger swipes from one to the next.
+    if crate::touch::active(ui.ctx()) {
         return;
     }
     let inset = INSET.min((band.width() - 2.0 * DIAMETER) / 2.0);

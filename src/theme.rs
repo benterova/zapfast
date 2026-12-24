@@ -743,6 +743,10 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     };
     style.interaction.selectable_labels = false;
     style.interaction.tooltip_delay = 0.4;
+    if crate::touch::tablet() {
+        // A finger that misses a small control by a little still hits it.
+        style.interaction.interact_radius = 10.0;
+    }
     style.animation_time = 0.12;
     style.url_in_tooltip = false;
     ctx.set_global_style(style);
@@ -986,6 +990,19 @@ pub fn paint_icon(ui: &egui::Ui, icon: Icon, rect: egui::Rect, size: f32, color:
 /// than its icon.
 pub const ICON_BUTTON_PAD: f32 = 12.0;
 
+/// The side of an [`icon_button`] whose icon is `size` points: more on the tablet, for a finger.
+pub fn icon_button_edge(size: f32) -> f32 {
+    let edge = size + ICON_BUTTON_PAD;
+    if crate::touch::tablet() {
+        edge.max(ICON_TARGET)
+    } else {
+        edge
+    }
+}
+
+/// The least side of an icon button on the tablet. With the space between two of them each has 48 points and more.
+const ICON_TARGET: f32 = 44.0;
+
 /// Frameless icon button with hover color: fastframe-ui's button drawn
 /// with its [`FramelessIcon`](fastframe_ui::button_styles::FramelessIcon)
 /// style, named for screen readers by its tooltip.
@@ -1001,6 +1018,7 @@ pub fn icon_button(
     let response = ui.add(
         fastframe_ui::Button::icon_only(icon.image(color, size))
             .style(&style)
+            .height(icon_button_edge(size))
             .icon_size(size)
             // An icon-only button has no name of its own: the tooltip is
             // its name.

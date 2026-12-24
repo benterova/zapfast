@@ -1,5 +1,6 @@
 //! The open chat: its header, the messages, and the composer.
 
+use super::voice_hold;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -374,7 +375,7 @@ fn controls_width(buttons: f32, vibrant: bool) -> f32 {
         buttons * 36.0 + (buttons - 0.5) * BUTTON_GAP + (BUTTON_GLASS - 30.0)
     } else {
         // Each button and the spacing beside it.
-        buttons * 44.0
+        buttons * (theme::icon_button_edge(18.0) + 8.0).max(44.0)
     }
 }
 
@@ -463,6 +464,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     ui.add_space(super::rail::lights_overhang(ui.ctx()));
                 }
                 ui.add_space(room.left);
+                // The tablet has it where Android does: in front.
+                let back_first = narrow && crate::touch::tablet();
+                if back_first {
+                    back_button(app, ui, &palette);
+                }
                 let picture = app.avatar(&chat.id);
                 let (subtitle, color) = subtitle(app, chat);
                 let call_here = app.call_live_here(&chat.id);
@@ -479,7 +485,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 let community = app.community_of_chat(chat).cloned();
                 let community_button = if community.is_some() { 1.0 } else { 0.0 };
                 let extra = room.right + caption_gap(room.right);
-                let buttons = if narrow { 3.0 } else { 2.0 } + call_buttons + community_button;
+                let buttons =
+                    if narrow && !back_first { 3.0 } else { 2.0 } + call_buttons + community_button;
                 // In a narrow pane, or on vibrant glass, which takes more room,
                 // Search and the call buttons go into More rather than push
                 // the name under them.
@@ -929,36 +936,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     }
                     // A narrow window shows the list or the chat, not both;
                     // this is the way back to the list.
-                    if narrow {
-                        if palette.vibrant() {
-                            ui.add_space(BUTTON_GAP);
-                        }
-                        let back_glass = ui.painter().add(egui::Shape::Noop);
-                        // On the Calls tab the list underneath is the call
-                        // history.
-                        let back_label = if app.page == crate::model::Page::Calls {
-                            crate::i18n::gettext(app.locale, "Back to the calls").into_owned()
-                        } else {
-                            crate::i18n::gettext(app.locale, "Back to chats").into_owned()
-                        };
-                        let back = theme::icon_button(
-                            ui,
-                            Icon::ArrowLeft,
-                            18.0,
-                            palette.secondary,
-                            palette.text,
-                            &back_label,
-                        )
-                        .tab_stop(Stop::Back);
-                        if palette.vibrant() {
-                            ui.painter()
-                                .set(back_glass, glass_button(&palette, back.rect));
-                        }
-                        ui.ctx()
-                            .data_mut(|data| data.insert_temp(back_button_id(), back.rect));
-                        if back.clicked() {
-                            app.actions.push(Action::CloseChat);
-                        }
+                    if narrow && !back_first {
+                        back_button(app, ui, &palette);
                     }
                 });
             });
@@ -1711,6 +1690,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             app.prepare_composer_undo(ui.ctx());
             let id = composer_id();
             let has_focus = ui.memory(|memory| memory.has_focus(id));
+            if has_focus {
+                let time = ui.input(|input| input.time);
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(id.with("focused-at"), time));
+            }
             let enter_sends = app.settings.enter_sends;
             let (typed_colon, typed_at) = ui.input(|input| {
                 let typed = |needle: &str| {
@@ -1767,7 +1751,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             // the text line with padding, the send button as tall as that.
             let line = (line_height + COMPOSER_PADDING)
                 .round()
-                .max(COMPOSER_CONTROL);
+                .max(crate::touch::target(COMPOSER_CONTROL));
             let button_width = if review_send.is_some() { 0.0 } else { line };
             let view_once = app.editing.is_none()
                 && (app.pending_supports_view_once() || app.pending_view_once);
@@ -1809,7 +1793,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 |ui| {
                 // The plus sits in the field's rounded left end, centred as
                 // the send button is in the right one.
-                ui.add_space((line / 2.0 - PLUS_EDGE / 2.0).max(0.0));
+                ui.add_space((line / 2.0 - theme::icon_button_edge(PLUS_EDGE - theme::ICON_BUTTON_PAD) / 2.0).max(0.0));
                 if app.editing.is_none() {
                     let tools = last_line(ui, line, |ui| theme::icon_button(
                         ui,
@@ -2042,6 +2026,20 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     ui.ctx().request_discard("composer height changed");
                                 }
                                 let response = output.response.response.clone().tab_stop(Stop::Composer);
+                                // A tap on a button of the composer leaves the keyboard
+                                // open: Send is followed by the next message.
+                                if has_focus
+                                    && crate::touch::tablet()
+                                    && crate::touch::active(ui.ctx())
+                                    && !ui.memory(|memory| memory.has_focus(id))
+                                    && ui
+                                        .ctx()
+                                        .data(|data| data.get_temp::<Rect>(composer_pill_id()))
+                                        .zip(ui.input(|input| input.pointer.interact_pos()))
+                                        .is_some_and(|(pill, at)| pill.contains(at))
+                                {
+                                    response.request_focus();
+                                }
                                 let label = crate::i18n::gettext(app.locale, "Message");
                 ui.ctx()
                     .accesskit_node_builder(response.id, |node| node.set_label(label.as_ref()));
@@ -2175,7 +2173,19 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     && app.sticker_view.is_none()
                                 {
                                     app.focus_composer = false;
-                                    response.request_focus();
+                                    // A finger asks for the keyboard with a tap in the
+                                    // field. Opening a chat or a stray tap does not.
+                                    let recently = ui.ctx().data(|data| {
+                                        data.get_temp::<f64>(id.with("focused-at"))
+                                    });
+                                    let time = ui.input(|input| input.time);
+                                    if std::mem::take(&mut app.raise_keyboard)
+                                        || !crate::touch::tablet()
+                                        || !crate::touch::active(ui.ctx())
+                                        || recently.is_some_and(|at| time - at < 0.7)
+                                    {
+                                        response.request_focus();
+                                    }
                                 }
                             });
                         ui.add_space(bottom - f32::from(margin.bottom));
@@ -2199,7 +2209,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 if review_send.is_none() {
                 last_line(ui, line, |ui| if !ready && app.editing.is_none() {
                     // An empty composer changes the send button to record.
-                    if theme::circle_button(
+                    let mic = theme::circle_button(
                         ui,
                         Icon::Mic,
                         button_width,
@@ -2208,9 +2218,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         palette.secondary,
                         crate::i18n::gettext(app.locale, "Record a voice message").as_ref(),
                     )
-                    .tab_stop(Stop::Send)
-                    .clicked()
-                    {
+                    .tab_stop(Stop::Send);
+                    if voice_hold::started(ui, &mic) {
+                        app.voice_hold = Some(mic.rect.center());
+                        app.actions.push(Action::StartRecording);
+                    } else if mic.clicked() {
+                        app.voice_hold = None;
                         app.actions.push(Action::StartRecording);
                     }
                 } else {
@@ -2266,7 +2279,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 app.actions.push(Action::SendRecording);
                 app.focus_composer = true;
             }
-            if app.settings.show_shortcut_hints && review_send.is_none() {
+            if app.settings.show_shortcut_hints && review_send.is_none() && !crate::touch::tablet() {
                 let hint_text = if enter_sends {
                     crate::i18n::gettext(app.locale, "Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture")
                 } else {
@@ -3602,7 +3615,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     } else {
         scroll
     };
-    let output = scroll
+    let list = scroll
         .id_salt(("messages", &chat.id))
         .auto_shrink([false, false])
         .stick_to_bottom(view.reaction.is_none() && !(text_selection.is_some() && drag_frame))
@@ -3611,921 +3624,902 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         } else {
             Default::default()
         })
-        .animated(false)
-        .show(ui, |ui| {
-            // Scroll while selecting near an edge. `scroll_with_delta` also
-            // releases stick-to-bottom; setting the offset directly does not.
-            let viewport = ui.clip_rect();
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(
-                    text_selection_id.with("painted-offset"),
-                    (viewport.top() - ui.max_rect().top()).max(0.0),
-                );
-            });
-            *app.selection_view.lock().unwrap_or_else(|p| p.into_inner()) = Some(viewport);
-            if carried != 0.0 {
+        .animated(false);
+    let up_down = egui::Vec2b::new(false, true);
+    let output = crate::touch::axis::show(ui, scroll_id, up_down, list, |ui| {
+        super::back_swipe_target(ui);
+        // Scroll while selecting near an edge. `scroll_with_delta` also
+        // releases stick-to-bottom; setting the offset directly does not.
+        let viewport = ui.clip_rect();
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                text_selection_id.with("painted-offset"),
+                (viewport.top() - ui.max_rect().top()).max(0.0),
+            );
+        });
+        *app.selection_view.lock().unwrap_or_else(|p| p.into_inner()) = Some(viewport);
+        if carried != 0.0 {
+            ui.scroll_with_delta_animation(
+                vec2(0.0, carried),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+        // Keep ordinary conversation-space clicks useful: after reading,
+        // the next keystroke should go straight to the composer. Register
+        // this before the message controls so text, links, media, and
+        // selection interactions remain in front of the background.
+        let background = ui.interact(
+            viewport,
+            ui.scope_id().with(("message-background", &chat.id)),
+            Sense::click(),
+        );
+        // Only a drag that has moved past a click, such as selecting
+        // text, scrolls; a click near an edge does not.
+        let held_inside = ui.input(|input| {
+            input.pointer.primary_down()
+                && !input.any_touches()
+                && input.pointer.is_decidedly_dragging()
+                && input.pointer.press_origin().is_some_and(|origin| {
+                    viewport.contains(origin) && origin.x < viewport.right() - 16.0
+                })
+        });
+        if view.reaction.is_none()
+            && held_inside
+            && let Some(pointer) = ui.input(|input| input.pointer.latest_pos())
+        {
+            let delta = edge_scroll(pointer.y, viewport.top(), viewport.bottom());
+            if delta != 0.0 {
+                if delta < 0.0 {
+                    edge_scrolled_up = true;
+                }
+                key_scroll = None;
                 ui.scroll_with_delta_animation(
-                    vec2(0.0, carried),
+                    vec2(0.0, -delta),
                     egui::style::ScrollAnimation::none(),
                 );
+                ui.ctx().request_repaint();
             }
-            // Keep ordinary conversation-space clicks useful: after reading,
-            // the next keystroke should go straight to the composer. Register
-            // this before the message controls so text, links, media, and
-            // selection interactions remain in front of the background.
-            let background = ui.interact(
-                viewport,
-                ui.scope_id().with(("message-background", &chat.id)),
-                Sense::click(),
-            );
-            // Only a drag that has moved past a click, such as selecting
-            // text, scrolls; a click near an edge does not.
-            let held_inside = ui.input(|input| {
-                input.pointer.primary_down()
-                    && !input.any_touches()
-                    && input.pointer.is_decidedly_dragging()
-                    && input.pointer.press_origin().is_some_and(|origin| {
-                        viewport.contains(origin) && origin.x < viewport.right() - 16.0
-                    })
-            });
-            if view.reaction.is_none()
-                && held_inside
-                && let Some(pointer) = ui.input(|input| input.pointer.latest_pos())
-            {
-                let delta = edge_scroll(pointer.y, viewport.top(), viewport.bottom());
-                if delta != 0.0 {
-                    if delta < 0.0 {
-                        edge_scrolled_up = true;
-                    }
-                    key_scroll = None;
-                    ui.scroll_with_delta_animation(
-                        vec2(0.0, -delta),
-                        egui::style::ScrollAnimation::none(),
-                    );
-                    ui.ctx().request_repaint();
+        }
+        // A chat shorter than the view sits at its bottom, next to the
+        // composer, as on WhatsApp: the space above it is what the
+        // messages left free last frame.
+        let natural_id = scroll_id.with("natural-height");
+        let natural = ui.ctx().data(|data| data.get_temp::<f32>(natural_id));
+        // The spacing after the filler is part of the space it takes.
+        let filler = bottom_filler(viewport.height(), natural, ui.spacing().item_spacing.y);
+        // While a button is held (a sweep, a text selection, a click),
+        // the rows stay where the pointer found them: a sweep turns the
+        // composer into the selection bar, and the view's new height
+        // would otherwise move every row under the pointer.
+        let filler_id = scroll_id.with("filler");
+        let held = ui.input(|input| input.pointer.any_down());
+        let filler = match ui.ctx().data(|data| data.get_temp::<f32>(filler_id)) {
+            Some(kept) if held => kept,
+            _ => filler,
+        };
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(filler_id, filler));
+        if filler > 0.0 {
+            ui.add_space(filler);
+        }
+        let side = if palette.bubbles == theme::BubbleStyle::Messages {
+            MESSAGES_SIDE_MARGIN
+        } else {
+            WHATSAPP_SIDE_MARGIN
+        };
+        let measured = Frame::new()
+            .inner_margin(Margin::symmetric(side, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // Every row lays out in the view's width, never in the
+                // width a row before it grew the list to: a row wider than
+                // the view would otherwise carry every row after it to its
+                // right edge, own messages and voice notes off screen
+                // (#1368). Both edges come from here, since a wide own
+                // row moves the left one out too.
+                let row_width = ui.available_width();
+                let row_left = ui.max_rect().left();
+                let view_rect = |ui: &egui::Ui| {
+                    ui.available_rect_before_wrap()
+                        .with_min_x(row_left)
+                        .with_max_x(row_left + row_width)
+                };
+                ui.spacing_mut().item_spacing.y = 3.0;
+                if under > 0.0 {
+                    ui.add_space(under);
                 }
-            }
-            // A chat shorter than the view sits at its bottom, next to the
-            // composer, as on WhatsApp: the space above it is what the
-            // messages left free last frame.
-            let natural_id = scroll_id.with("natural-height");
-            let natural = ui.ctx().data(|data| data.get_temp::<f32>(natural_id));
-            // The spacing after the filler is part of the space it takes.
-            let filler = bottom_filler(viewport.height(), natural, ui.spacing().item_spacing.y);
-            // While a button is held (a sweep, a text selection, a click),
-            // the rows stay where the pointer found them: a sweep turns the
-            // composer into the selection bar, and the view's new height
-            // would otherwise move every row under the pointer.
-            let filler_id = scroll_id.with("filler");
-            let held = ui.input(|input| input.pointer.any_down());
-            let filler = match ui.ctx().data(|data| data.get_temp::<f32>(filler_id)) {
-                Some(kept) if held => kept,
-                _ => filler,
-            };
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(filler_id, filler));
-            if filler > 0.0 {
-                ui.add_space(filler);
-            }
-            let side = if palette.bubbles == theme::BubbleStyle::Messages {
-                MESSAGES_SIDE_MARGIN
-            } else {
-                WHATSAPP_SIDE_MARGIN
-            };
-            let measured = Frame::new()
-                .inner_margin(Margin::symmetric(side, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    // Every row lays out in the view's width, never in the
-                    // width a row before it grew the list to: a row wider than
-                    // the view would otherwise carry every row after it to its
-                    // right edge, own messages and voice notes off screen
-                    // (#1368). Both edges come from here, since a wide own
-                    // row moves the left one out too.
-                    let row_width = ui.available_width();
-                    let row_left = ui.max_rect().left();
-                    let view_rect = |ui: &egui::Ui| {
-                        ui.available_rect_before_wrap()
-                            .with_min_x(row_left)
-                            .with_max_x(row_left + row_width)
-                    };
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    if under > 0.0 {
-                        ui.add_space(under);
-                    }
-                    top_of_history(ui, view.locale, &palette, &conversation, chat, &mut actions);
-                    let mut previous: Option<&Message> = None;
-                    let mut day_separator_top = f32::NEG_INFINITY;
-                    // The pin notices still to place, in time order. Each one
-                    // sits above the first message that came after it, so the
-                    // row it belongs to carries its height.
-                    let notices = pin_notices_in_time_order(view.pin_notices);
-                    let mut placed = 0;
-                    // Rows within a few viewports of the screen are laid out
-                    // and their height remembered, so scrolling finds them
-                    // measured before they show.
-                    let margin = (viewport.height() * 3.0).max(600.0);
-                    for (message_index, message) in conversation.messages.iter().enumerate() {
-                        let index = message_index;
-                        // WhatsApp marks every item in a media album with the
-                        // same parent id. Only its first item owns a row; the
-                        // remaining consecutive items are painted in that row.
-                        if selection.is_none()
-                            && album_continues(&conversation.messages, message_index)
-                        {
-                            rows.insert(
-                                message.id.clone(),
-                                RowHeight {
-                                    height: 0.0,
-                                    pass: Some(pass),
-                                },
-                            );
-                            previous = Some(message);
-                            continue;
-                        }
-                        let album = selection
-                            .is_none()
-                            .then(|| album_run(&conversation.messages, message_index))
-                            .flatten();
-                        let row_contains = |id: &str| {
-                            message.id == id
-                                || album.is_some_and(|items| items.iter().any(|item| item.id == id))
-                        };
-                        let row_is_anchor = view.anchor.is_some_and(row_contains);
-                        let before = ui.cursor().top();
-                        if previous.is_none() {
-                            first_row_top = Some((message.id.clone(), before));
-                        }
-                        if keep_place.as_deref() == Some(message.id.as_str()) {
-                            keep_top = Some(before);
-                        }
-                        let new_day = previous.is_none_or(|previous| {
-                            crate::util::day_key(previous.timestamp)
-                                != crate::util::day_key(message.timestamp)
-                        });
-                        if new_day {
-                            day_separator_top = before + 8.0;
-                        }
-                        let here = notices_above(&notices[placed..], message.timestamp);
-                        let known = rows.get(&message.id).copied();
-                        let height = known.map_or_else(
-                            || estimated_height(message, layout_width, new_day, here),
-                            |row| row.height,
-                        );
-                        // A pass redone after the offset followed rows that
-                        // grew keeps to the rows it laid out before (and any
-                        // now on screen): measuring rows the shift brought
-                        // into range would move the view once more.
-                        let reach = if redo
-                            && known
-                                .and_then(|row| row.pass)
-                                .is_none_or(|last| last + 1 != pass)
-                        {
-                            0.0
-                        } else {
-                            margin
-                        };
-                        let near = before + height >= viewport.top() - reach
-                            && before <= viewport.bottom() + reach;
-                        let selected = selected_rows.as_ref().is_some_and(|(anchor, span)| {
-                            span.contains(&index)
-                                || (drag_frame
-                                    && if index < *anchor {
-                                        before + height >= viewport.top() - margin
-                                    } else {
-                                        before <= viewport.bottom() + margin
-                                    })
-                        });
-                        if !lay_out_all && !near && !selected {
-                            // The body rect of a row that just left the
-                            // layout marks where it last was, not where it is.
-                            if known
-                                .is_some_and(|row| row.pass.is_some_and(|last| last + 1 == pass))
-                            {
-                                let id = bubble_id(&chat.id, &message.id).with("body");
-                                ui.ctx().data_mut(|data| {
-                                    data.remove::<Rect>(id);
-                                    data.remove::<Rect>(text_selection_id.with(&message.id));
-                                });
-                            }
-                            ui.add_space(height);
-                            if known.is_none() {
-                                rows.insert(message.id.clone(), RowHeight { height, pass: None });
-                            }
-                            previous = Some(message);
-                            continue;
-                        }
-                        // A row laid out again after a skip still has the
-                        // rect it last had on screen, where other rows are
-                        // now. The bubble registers its click targets from
-                        // it, so drop it rather than let it take their clicks.
-                        if known.is_none_or(|row| row.pass.is_none_or(|last| last + 1 < pass)) {
-                            let id = bubble_id(&chat.id, &message.id).with("rect");
-                            ui.ctx().data_mut(|data| data.remove::<Rect>(id));
-                        }
-                        if sweep.is_some() || (text_selection.is_some() && drag_frame) {
-                            first_row.get_or_insert(message.id.as_str());
-                            if sweep_pointer.is_some_and(|pointer| pointer.y >= before) {
-                                swept_to = Some(message.id.as_str());
-                            }
-                        }
-                        // One scope per row so its Ui id can carry the row's
-                        // accessible node. A scope adds no spacing of its own:
-                        // the row's items keep the spacing they had in the
-                        // parent, and the parent adds the usual gap after it.
-                        let notices_before = placed;
-                        // Its node is an item of the list's node, not of the
-                        // scroll area's containers in between, and keeps its
-                        // id while rows above it come and go from the layout.
-                        let current = cursor == Some(index);
-                        // A row laid out only because a jump or the divider
-                        // lays out every row, far from the view, is laid out
-                        // hidden: it is off screen whatever this frame
-                        // scrolls to, and its widgets' accessible nodes,
-                        // thousands in a long chat, would only slow this
-                        // frame and the screen reader taking it in. The row
-                        // jumped to, the divider's and the current one stay
-                        // shown, so the list can name the current one. Selected
-                        // rows stay visible to egui so it retains off-screen
-                        // endpoints and the text between them.
-                        let hidden = !near
-                            && !selected
-                            && !current
-                            && !row_is_anchor
-                            && divider.as_ref().is_none_or(|(id, ..)| !row_contains(id));
-                        let builder = super::list_nav::row_builder(
-                            ui,
-                            message_row_id(&chat.id, &message.id),
-                            list_id,
-                        )
-                        .max_rect(view_rect(ui));
-                        let row = ui.scope_builder(
-                            if hidden { builder.invisible() } else { builder },
-                            |ui| {
-                                if new_day {
-                                    ui.add_space(8.0);
-                                    ui.vertical_centered(|ui| {
-                                        widgets::chip(
-                                            ui,
-                                            &palette,
-                                            &crate::util::day_label(app.locale, message.timestamp),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                }
-                                for _ in 0..here {
-                                    let Some(notice) = notices.get(placed) else {
-                                        break;
-                                    };
-                                    pin_notice(ui, &palette, view.locale, view.names_or, notice);
-                                    placed += 1;
-                                }
-                                if let Some((id, count, placed)) = &divider
-                                    && row_contains(id)
-                                {
-                                    ui.add_space(6.0);
-                                    let label = crate::i18n::ngettext(
-                                        app.locale,
-                                        "{} unread message",
-                                        "{} unread messages",
-                                        *count,
-                                    )
-                                    .replace("{}", &count.to_string());
-                                    let response = ui
-                                        .vertical_centered(|ui| widgets::chip(ui, &palette, &label))
-                                        .inner;
-                                    if !placed && view.anchor.is_none() {
-                                        // Clear of the header that may lie over the top.
-                                        ui.scroll_to_rect(
-                                            response.rect.with_min_y(response.rect.top() - under),
-                                            Some(Align::Min),
-                                        );
-                                        divider_placed = true;
-                                    }
-                                    ui.add_space(4.0);
-                                }
-                                let show_sender = shows_sender_pictures(chat)
-                                    && !message.from_me
-                                    && (new_day
-                                        || previous
-                                            .is_none_or(|previous| !same_run(previous, message)));
-                                // The first message of a run from one side, as the
-                                // phone draws it: a little apart, with a tail.
-                                let first_in_run = new_day
-                                    || previous.is_none_or(|previous| !same_run(previous, message));
-                                // Messages curls its tail under a run's last bubble.
-                                // The sender's picture: beside the first message of a
-                                // run in WhatsApp's style, beside the last in Messages.
-                                let show_avatar = if palette.bubbles == theme::BubbleStyle::Messages
-                                {
-                                    shows_sender_pictures(chat)
-                                        && !message.from_me
-                                        && last_of_run(&conversation.messages, index)
-                                } else {
-                                    show_sender
-                                };
-                                let tailed = if palette.bubbles == theme::BubbleStyle::Messages {
-                                    last_bubble_of_run(&palette, &conversation.messages, index)
-                                } else {
-                                    first_in_run
-                                };
-                                if first_in_run && !new_day && previous.is_some() {
-                                    ui.add_space(RUN_GAP);
-                                }
-                                let flash = jump
-                                    .as_ref()
-                                    .filter(|jump| row_contains(&jump.message))
-                                    .map(|_| {
-                                        (ui.painter().add(egui::Shape::Noop), ui.cursor().top())
-                                    });
-                                // While selecting, every row gains a check box in a
-                                // column on the left and a band behind it, as in
-                                // WhatsApp Web, painted under the row once its height
-                                // is known.
-                                let band = selection.as_ref().map(|_| {
-                                    (ui.painter().add(egui::Shape::Noop), ui.cursor().top())
-                                });
-                                let response = if selection.is_some() {
-                                    ui.horizontal_top(|ui| {
-                                        ui.add_space(SELECT_GUTTER);
-                                        ui.vertical(|ui| {
-                                            bubble(
-                                                ui,
-                                                &view,
-                                                message,
-                                                album,
-                                                RunPlace {
-                                                    show_sender,
-                                                    show_avatar,
-                                                    tailed,
-                                                },
-                                                &mut actions,
-                                            )
-                                        })
-                                        .inner
-                                    })
-                                    .inner
-                                } else {
-                                    bubble(
-                                        ui,
-                                        &view,
-                                        message,
-                                        album,
-                                        RunPlace {
-                                            show_sender,
-                                            show_avatar,
-                                            tailed,
-                                        },
-                                        &mut actions,
-                                    )
-                                };
-                                if keep_place.as_deref() == Some(message.id.as_str())
-                                    && let Some(rect) = ui.ctx().data(|data| {
-                                        data.get_temp::<egui::Rect>(
-                                            bubble_id(&chat.id, &message.id).with("rect"),
-                                        )
-                                    })
-                                {
-                                    keep_drawn_top = Some(rect.top());
-                                }
-                                if let Some((slot, top)) = flash {
-                                    if row_is_anchor && response.is_some() {
-                                        jump_since.set(Some(time));
-                                    }
-                                    let strength = jump_since
-                                        .get()
-                                        .map_or(0.0, |since| JumpHighlight::strength(time - since));
-                                    if strength > 0.0 {
-                                        // Behind the row, across the whole message
-                                        // view, like WhatsApp's.
-                                        let band = Rect::from_x_y_ranges(
-                                            viewport.x_range(),
-                                            top - 3.0..=ui.min_rect().bottom() + 3.0,
-                                        );
-                                        ui.painter().set(
-                                            slot,
-                                            egui::Shape::rect_filled(
-                                                band,
-                                                0.0,
-                                                palette.accent.gamma_multiply(0.22 * strength),
-                                            ),
-                                        );
-                                    }
-                                    if jump_since.get().is_some() {
-                                        crate::motion::request_frame(ui.ctx());
-                                    }
-                                }
-                                if let (Some(selected), Some(response), Some((slot, top))) =
-                                    (&selection, &response, band)
-                                {
-                                    let checked = selected.contains(&message.id);
-                                    let selectable = crate::app::can_select(&message.content);
-                                    // While selecting, a click anywhere on the row picks
-                                    // the message: its check box, text, links and media,
-                                    // and the strip beside it, from one edge of the view
-                                    // to the other (#241). Registered after the row, so
-                                    // it takes those clicks, and drags, which sweep
-                                    // messages rather than text (#246).
-                                    // Half the gap to each neighbour, so the space
-                                    // between rows picks one of them too.
-                                    let row = Rect::from_x_y_ranges(
-                                        viewport.x_range(),
-                                        top..=ui.min_rect().bottom(),
-                                    )
-                                    .expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
-                                    // A voice message's player keeps working, so
-                                    // one can be heard without losing the
-                                    // selection (#1054): the row picks around its
-                                    // controls, never over them. The player drew
-                                    // them earlier this frame and left their rect,
-                                    // so where the pick reaches never depends on
-                                    // where the pointer was a frame ago, and a
-                                    // press arriving with the move onto the
-                                    // controls still reaches them.
-                                    let controls = ui
-                                        .ctx()
-                                        .data(|data| {
-                                            data.get_temp::<Rect>(player_controls_id(
-                                                &chat.id,
-                                                &message.id,
-                                            ))
-                                        })
-                                        .map(|controls| controls.intersect(row))
-                                        .filter(|controls| selectable && controls.is_positive());
-                                    let pick_id = bubble_id(&chat.id, &message.id).with("pick");
-                                    let sense = if selectable {
-                                        Sense::click_and_drag()
-                                    } else {
-                                        Sense::hover()
-                                    };
-                                    let pick = match controls {
-                                        None => ui.interact(row, pick_id, sense),
-                                        Some(controls) => {
-                                            let (left, rest) =
-                                                row.split_left_right_at_x(controls.left());
-                                            let (middle, right) =
-                                                rest.split_left_right_at_x(controls.right());
-                                            let (above, rest) =
-                                                middle.split_top_bottom_at_y(controls.top());
-                                            let (_, below) =
-                                                rest.split_top_bottom_at_y(controls.bottom());
-                                            // The left piece keeps the row's id, so focus,
-                                            // the keyboard and the menu stay on it.
-                                            [right, above, below]
-                                                .into_iter()
-                                                .enumerate()
-                                                .filter(|(_, piece)| piece.is_positive())
-                                                .fold(
-                                                    ui.interact(left, pick_id, sense),
-                                                    |pick, (i, piece)| {
-                                                        pick | ui.interact(
-                                                            piece,
-                                                            pick_id.with(i),
-                                                            sense,
-                                                        )
-                                                    },
-                                                )
-                                        }
-                                    };
-                                    let fill = if checked {
-                                        palette.accent.gamma_multiply(0.16)
-                                    } else if pick.hovered() {
-                                        palette.text.gamma_multiply(0.05)
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
-                                    ui.painter()
-                                        .set(slot, egui::Shape::rect_filled(row, 0.0, fill));
-                                    // Beside the bubble as drawn this frame: the
-                                    // response carries the rect it had the frame before.
-                                    let drawn = ui
-                                        .ctx()
-                                        .data(|data| {
-                                            data.get_temp::<Rect>(
-                                                bubble_id(&chat.id, &message.id).with("rect"),
-                                            )
-                                        })
-                                        .unwrap_or(response.rect);
-                                    let check = Rect::from_center_size(
-                                        pos2(
-                                            ui.max_rect().left() + SELECT_BOX / 2.0,
-                                            drawn.center().y,
-                                        ),
-                                        Vec2::splat(SELECT_BOX),
-                                    );
-                                    // Only forwardable messages get a box.
-                                    if selectable {
-                                        select_box(ui, &palette, check, checked);
-                                        if pick.has_focus()
-                                            && ui.ctx().data(|data| {
-                                                data.get_temp::<bool>(theme::keyboard_focus_id())
-                                                    .unwrap_or(false)
-                                            })
-                                        {
-                                            keyboard_navigation.set(true);
-                                        }
-                                        theme::reveal_focus(&pick);
-                                        theme::focus_outline(ui, pick.id, check.expand(3.0), 4.0);
-                                        pick.widget_info(|| {
-                                            let sender = if message.from_me {
-                                                crate::i18n::gettext(view.locale, "You")
-                                                    .into_owned()
-                                            } else {
-                                                (view.names_or)(
-                                                    &message.sender,
-                                                    message.sender_name.as_deref(),
-                                                )
-                                            };
-                                            let summary: String = message
-                                                .content
-                                                .summary_in(view.locale)
-                                                .chars()
-                                                .take(120)
-                                                .collect();
-                                            let label = crate::i18n::gettext(
-                                                view.locale,
-                                                "Select message from {sender}, {time}: {summary}",
-                                            )
-                                            .replace("{sender}", &sender)
-                                            .replace(
-                                                "{time}",
-                                                &crate::util::moment_stamp(
-                                                    view.locale,
-                                                    message.timestamp,
-                                                ),
-                                            )
-                                            .replace("{summary}", &summary);
-                                            egui::WidgetInfo::selected(
-                                                egui::Role::CheckBox,
-                                                pick.enabled(),
-                                                checked,
-                                                label,
-                                            )
-                                        });
-                                        #[cfg(any(test, feature = "demo"))]
-                                        ui.ctx().data_mut(|data| {
-                                            data.insert_temp(
-                                                bubble_id(&chat.id, &message.id).with("check"),
-                                                check,
-                                            );
-                                        });
-                                    }
-                                    if !touch_scrolls(ui, &pick) && pick.drag_started() {
-                                        actions.push(Action::SweepMessages {
-                                            anchor: message.id.clone(),
-                                            to: message.id.clone(),
-                                        });
-                                    }
-                                    let keyboard_clicked = (pick.clicked() && pick.has_focus()
-                                        || response.clicked() && response.has_focus())
-                                        && ui.input(|input| {
-                                            input.raw.events.iter().any(|event| {
-                                                matches!(
-                                                    event,
-                                                    egui::Event::Key {
-                                                        key: egui::Key::Enter,
-                                                        pressed: true,
-                                                        ..
-                                                    }
-                                                )
-                                            })
-                                        });
-                                    theme::focus_outline(ui, response.id, check.expand(3.0), 4.0);
-                                    let popup = egui::Popup::menu(&pick)
-                                        .open_memory(
-                                            if pick.secondary_clicked() || keyboard_clicked {
-                                                Some(egui::SetOpenCommand::Bool(true))
-                                            } else {
-                                                None
-                                            },
-                                        )
-                                        .frame(widgets::menu_frame(&palette));
-                                    let popup = if keyboard_clicked {
-                                        popup.at_position(row.left_top() + vec2(12.0, 8.0))
-                                    } else {
-                                        popup.at_pointer_fixed()
-                                    };
-                                    popup.show(|ui| {
-                                        selection_menu(
-                                            ui,
-                                            &view,
-                                            &conversation.messages,
-                                            selected,
-                                            &mut actions,
-                                        );
-                                    });
-                                    if selectable
-                                        && !keyboard_clicked
-                                        && (response.clicked() || pick.clicked())
-                                    {
-                                        let shift = ui.input(|input| input.modifiers.shift);
-                                        actions.push(if shift {
-                                            Action::SelectRange(message.id.clone())
-                                        } else {
-                                            Action::ToggleSelected(message.id.clone())
-                                        });
-                                    }
-                                } else if let Some(response) = &response
-                                    && response.clicked()
-                                    && ui.input(|input| input.modifiers.command)
-                                    && crate::app::can_select(&message.content)
-                                {
-                                    // Ctrl-click (Command-click on macOS) starts a selection.
-                                    actions.push(Action::SelectMessage(message.id.clone()));
-                                }
-                                if current && let Some(response) = &response {
-                                    // The list's focus ring goes around its
-                                    // current message, the bubble only, as a
-                                    // focused bubble's own ring does.
-                                    if list_focused {
-                                        theme::focus_outline(ui, list_id, response.rect, 10.0);
-                                    }
-                                    if reveal {
-                                        // As `theme::reveal_focus`: at once, with
-                                        // room for the ring.
-                                        let mut target = response.clone();
-                                        target.rect = target.rect.expand(4.0);
-                                        target.scroll_to_me_animation(
-                                            None,
-                                            egui::style::ScrollAnimation::none(),
-                                        );
-                                    }
-                                }
-                                if let Some(response) = response
-                                    && row_is_anchor
-                                {
-                                    response.scroll_to_me(Some(Align::Center));
-                                    anchored = true;
-                                }
-                                ui.unique_id()
-                            },
-                        );
-                        // Built only while a screen reader is attached; the
-                        // probe returns None when AccessKit is off, so idle
-                        // frames pay nothing for the label.
-                        if ui.ctx().accesskit_node_builder(row.inner, |_| ()).is_some() {
-                            let sender = if message.from_me {
-                                crate::i18n::gettext(view.locale, "You").into_owned()
-                            } else {
-                                (view.names_or)(&message.sender, message.sender_name.as_deref())
-                            };
-                            // The same text the bubble draws as its body or caption.
-                            let text = match &message.content {
-                                Content::Text { text, .. } | Content::Interactive { text, .. } => {
-                                    Some(text)
-                                }
-                                Content::Image { caption, .. }
-                                | Content::Video { caption, .. }
-                                | Content::Document { caption, .. } => caption.as_ref(),
-                                _ => None,
-                            };
-                            let text = text.map_or_else(String::new, |text| {
-                                markup::plain(text, &mentions_of(&view, message))
-                            });
-                            // An album row reads as its bubble draws it: the
-                            // items, every member's quote and reactions, and the
-                            // footer of its last member.
-                            let members = album.unwrap_or(std::slice::from_ref(message));
-                            let last = members.last().unwrap_or(message);
-                            // A call reads the title its bubble draws, which
-                            // depends on who placed it.
-                            let body = if let Some(members) = album {
-                                album_label(&view, members)
-                            } else {
-                                match super::calls::Entry::of(message) {
-                                    Some(entry) => {
-                                        crate::a11y::call_description(view.locale, &entry)
-                                    }
-                                    None => crate::a11y::content_description(
-                                        view.locale,
-                                        &message.content,
-                                        &text,
-                                    ),
-                                }
-                            };
-                            let day = new_day
-                                .then(|| crate::util::day_label(view.locale, message.timestamp));
-                            // The pin notices this row drew above the message.
-                            let pin_notices: Vec<String> = notices[notices_before..placed]
-                                .iter()
-                                .map(|notice| {
-                                    pin_notice_label(view.locale, notice, &|id, hint| {
-                                        crate::a11y::without_push_marker(&(view.names_or)(id, hint))
-                                            .to_owned()
-                                    })
-                                })
-                                .collect();
-                            let unread = divider.as_ref().is_some_and(|(id, ..)| row_contains(id));
-                            let quoted = members.iter().find_map(|member| member.quoted.as_ref());
-                            let reply = quoted.map(|quoted| {
-                                (
-                                    quoted_sender_name(
-                                        &view,
-                                        quoted,
-                                        &crate::i18n::gettext(view.locale, "You"),
-                                    ),
-                                    markup::plain(
-                                        &quoted.summary_in(view.locale),
-                                        &quote_mentions(&view, quoted),
-                                    ),
-                                )
-                            });
-                            let all_reactions: Vec<_> = members
-                                .iter()
-                                .flat_map(|member| member.reactions.iter().cloned())
-                                .collect();
-                            let reactions = crate::a11y::reaction_counts(&all_reactions);
-                            // The ticks the bubble shows: a read receipt hidden
-                            // while ours are off reads as delivered, as drawn.
-                            let status = last
-                                .from_me
-                                .then(|| {
-                                    crate::a11y::status_word(
-                                        view.locale,
-                                        shown_delivery(&view, last),
-                                    )
-                                })
-                                .flatten();
-                            let time = crate::util::clock(last.timestamp);
-                            // Whether the file is there to open, still coming, or why not;
-                            // in an album, the first item that is not there yet.
-                            let attachment = members.iter().find_map(|member| {
-                                crate::a11y::attachment_state(
-                                    view.locale,
-                                    &member.content,
-                                    download_starts_by_itself(&member.content, view.auto_download),
-                                )
-                            });
-                            let label = crate::a11y::message_label(
-                                view.locale,
-                                &crate::a11y::MessageLabel {
-                                    day: day.as_deref(),
-                                    notices: &pin_notices,
-                                    unread,
-                                    sender: &sender,
-                                    body: &body,
-                                    time: &time,
-                                    status: status.as_deref(),
-                                    reply_to: reply
-                                        .as_ref()
-                                        .map(|(name, text)| (name.as_str(), text.as_str())),
-                                    forwarded: message.forwarded,
-                                    edited: last.edited,
-                                    starred: view.starred.is_some_and(|ids| ids.contains(&last.id)),
-                                    pinned: view.pins.is_some_and(|ids| ids.contains(&last.id)),
-                                    reactions: &reactions,
-                                    attachment: attachment.as_deref(),
-                                },
-                            );
-                            super::list_nav::mark_row(
-                                ui.ctx(),
-                                row.inner,
-                                label,
-                                row_of(&starts, index),
-                                total,
-                                row.response.rect,
-                                None,
-                            );
-                        }
-                        // Laid out this pass, so its node is in this pass's
-                        // tree and may be the list's active descendant.
-                        if current {
-                            active_row = Some(row.inner);
-                            cursor_drawn = true;
-                        }
-                        let measured = ui.cursor().top() - before;
-                        ui.ctx().data_mut(|data| {
-                            data.insert_temp(
-                                text_selection_id.with(&message.id),
-                                Rect::from_min_max(
-                                    pos2(viewport.left(), before),
-                                    pos2(viewport.right(), before + measured),
-                                ),
-                            );
-                        });
-                        if visible_day.is_none()
-                            && before + measured > viewport.top()
-                            && before < viewport.bottom()
-                        {
-                            visible_day = Some((message.timestamp, day_separator_top));
-                        }
-                        if before + height <= viewport.top() {
-                            grew_above += measured - height;
-                        }
+                top_of_history(ui, view.locale, &palette, &conversation, chat, &mut actions);
+                let mut previous: Option<&Message> = None;
+                let mut day_separator_top = f32::NEG_INFINITY;
+                // The pin notices still to place, in time order. Each one
+                // sits above the first message that came after it, so the
+                // row it belongs to carries its height.
+                let notices = pin_notices_in_time_order(view.pin_notices);
+                let mut placed = 0;
+                // Rows within a few viewports of the screen are laid out
+                // and their height remembered, so scrolling finds them
+                // measured before they show.
+                let margin = (viewport.height() * 3.0).max(600.0);
+                for (message_index, message) in conversation.messages.iter().enumerate() {
+                    let index = message_index;
+                    // WhatsApp marks every item in a media album with the
+                    // same parent id. Only its first item owns a row; the
+                    // remaining consecutive items are painted in that row.
+                    if selection.is_none() && album_continues(&conversation.messages, message_index)
+                    {
                         rows.insert(
                             message.id.clone(),
                             RowHeight {
-                                height: measured,
+                                height: 0.0,
                                 pass: Some(pass),
                             },
                         );
                         previous = Some(message);
+                        continue;
                     }
-                    super::list_nav::set_active(ui.ctx(), list_id, active_row);
-                    if let Some((anchor, to)) = &sweep
-                        && let Some(row) = swept_to.or(first_row)
-                        && row != to
+                    let album = selection
+                        .is_none()
+                        .then(|| album_run(&conversation.messages, message_index))
+                        .flatten();
+                    let row_contains = |id: &str| {
+                        message.id == id
+                            || album.is_some_and(|items| items.iter().any(|item| item.id == id))
+                    };
+                    let row_is_anchor = view.anchor.is_some_and(row_contains);
+                    let before = ui.cursor().top();
+                    if previous.is_none() {
+                        first_row_top = Some((message.id.clone(), before));
+                    }
+                    if keep_place.as_deref() == Some(message.id.as_str()) {
+                        keep_top = Some(before);
+                    }
+                    let new_day = previous.is_none_or(|previous| {
+                        crate::util::day_key(previous.timestamp)
+                            != crate::util::day_key(message.timestamp)
+                    });
+                    if new_day {
+                        day_separator_top = before + 8.0;
+                    }
+                    let here = notices_above(&notices[placed..], message.timestamp);
+                    let known = rows.get(&message.id).copied();
+                    let height = known.map_or_else(
+                        || estimated_height(message, layout_width, new_day, here),
+                        |row| row.height,
+                    );
+                    // A pass redone after the offset followed rows that
+                    // grew keeps to the rows it laid out before (and any
+                    // now on screen): measuring rows the shift brought
+                    // into range would move the view once more.
+                    let reach = if redo
+                        && known
+                            .and_then(|row| row.pass)
+                            .is_none_or(|last| last + 1 != pass)
                     {
-                        actions.push(Action::SweepMessages {
-                            anchor: anchor.clone(),
-                            to: row.to_owned(),
+                        0.0
+                    } else {
+                        margin
+                    };
+                    let near = before + height >= viewport.top() - reach
+                        && before <= viewport.bottom() + reach;
+                    let selected = selected_rows.as_ref().is_some_and(|(anchor, span)| {
+                        span.contains(&index)
+                            || (drag_frame
+                                && if index < *anchor {
+                                    before + height >= viewport.top() - margin
+                                } else {
+                                    before <= viewport.bottom() + margin
+                                })
+                    });
+                    if !lay_out_all && !near && !selected {
+                        // The body rect of a row that just left the
+                        // layout marks where it last was, not where it is.
+                        if known.is_some_and(|row| row.pass.is_some_and(|last| last + 1 == pass)) {
+                            let id = bubble_id(&chat.id, &message.id).with("body");
+                            ui.ctx().data_mut(|data| {
+                                data.remove::<Rect>(id);
+                                data.remove::<Rect>(text_selection_id.with(&message.id));
+                            });
+                        }
+                        ui.add_space(height);
+                        if known.is_none() {
+                            rows.insert(message.id.clone(), RowHeight { height, pass: None });
+                        }
+                        previous = Some(message);
+                        continue;
+                    }
+                    // A row laid out again after a skip still has the
+                    // rect it last had on screen, where other rows are
+                    // now. The bubble registers its click targets from
+                    // it, so drop it rather than let it take their clicks.
+                    if known.is_none_or(|row| row.pass.is_none_or(|last| last + 1 < pass)) {
+                        let id = bubble_id(&chat.id, &message.id).with("rect");
+                        ui.ctx().data_mut(|data| data.remove::<Rect>(id));
+                    }
+                    if sweep.is_some() || (text_selection.is_some() && drag_frame) {
+                        first_row.get_or_insert(message.id.as_str());
+                        if sweep_pointer.is_some_and(|pointer| pointer.y >= before) {
+                            swept_to = Some(message.id.as_str());
+                        }
+                    }
+                    // One scope per row so its Ui id can carry the row's
+                    // accessible node. A scope adds no spacing of its own:
+                    // the row's items keep the spacing they had in the
+                    // parent, and the parent adds the usual gap after it.
+                    let notices_before = placed;
+                    // Its node is an item of the list's node, not of the
+                    // scroll area's containers in between, and keeps its
+                    // id while rows above it come and go from the layout.
+                    let current = cursor == Some(index);
+                    // A row laid out only because a jump or the divider
+                    // lays out every row, far from the view, is laid out
+                    // hidden: it is off screen whatever this frame
+                    // scrolls to, and its widgets' accessible nodes,
+                    // thousands in a long chat, would only slow this
+                    // frame and the screen reader taking it in. The row
+                    // jumped to, the divider's and the current one stay
+                    // shown, so the list can name the current one. Selected
+                    // rows stay visible to egui so it retains off-screen
+                    // endpoints and the text between them.
+                    let hidden = !near
+                        && !selected
+                        && !current
+                        && !row_is_anchor
+                        && divider.as_ref().is_none_or(|(id, ..)| !row_contains(id));
+                    let builder = super::list_nav::row_builder(
+                        ui,
+                        message_row_id(&chat.id, &message.id),
+                        list_id,
+                    )
+                    .max_rect(view_rect(ui));
+                    let row = ui.scope_builder(
+                        if hidden { builder.invisible() } else { builder },
+                        |ui| {
+                            if new_day {
+                                ui.add_space(8.0);
+                                ui.vertical_centered(|ui| {
+                                    widgets::chip(
+                                        ui,
+                                        &palette,
+                                        &crate::util::day_label(app.locale, message.timestamp),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                            }
+                            for _ in 0..here {
+                                let Some(notice) = notices.get(placed) else {
+                                    break;
+                                };
+                                pin_notice(ui, &palette, view.locale, view.names_or, notice);
+                                placed += 1;
+                            }
+                            if let Some((id, count, placed)) = &divider
+                                && row_contains(id)
+                            {
+                                ui.add_space(6.0);
+                                let label = crate::i18n::ngettext(
+                                    app.locale,
+                                    "{} unread message",
+                                    "{} unread messages",
+                                    *count,
+                                )
+                                .replace("{}", &count.to_string());
+                                let response = ui
+                                    .vertical_centered(|ui| widgets::chip(ui, &palette, &label))
+                                    .inner;
+                                if !placed && view.anchor.is_none() {
+                                    // Clear of the header that may lie over the top.
+                                    ui.scroll_to_rect(
+                                        response.rect.with_min_y(response.rect.top() - under),
+                                        Some(Align::Min),
+                                    );
+                                    divider_placed = true;
+                                }
+                                ui.add_space(4.0);
+                            }
+                            let show_sender = shows_sender_pictures(chat)
+                                && !message.from_me
+                                && (new_day
+                                    || previous
+                                        .is_none_or(|previous| !same_run(previous, message)));
+                            // The first message of a run from one side, as the
+                            // phone draws it: a little apart, with a tail.
+                            let first_in_run = new_day
+                                || previous.is_none_or(|previous| !same_run(previous, message));
+                            // Messages curls its tail under a run's last bubble.
+                            // The sender's picture: beside the first message of a
+                            // run in WhatsApp's style, beside the last in Messages.
+                            let show_avatar = if palette.bubbles == theme::BubbleStyle::Messages {
+                                shows_sender_pictures(chat)
+                                    && !message.from_me
+                                    && last_of_run(&conversation.messages, index)
+                            } else {
+                                show_sender
+                            };
+                            let tailed = if palette.bubbles == theme::BubbleStyle::Messages {
+                                last_bubble_of_run(&palette, &conversation.messages, index)
+                            } else {
+                                first_in_run
+                            };
+                            if first_in_run && !new_day && previous.is_some() {
+                                ui.add_space(RUN_GAP);
+                            }
+                            let flash = jump
+                                .as_ref()
+                                .filter(|jump| row_contains(&jump.message))
+                                .map(|_| (ui.painter().add(egui::Shape::Noop), ui.cursor().top()));
+                            // While selecting, every row gains a check box in a
+                            // column on the left and a band behind it, as in
+                            // WhatsApp Web, painted under the row once its height
+                            // is known.
+                            let band = selection
+                                .as_ref()
+                                .map(|_| (ui.painter().add(egui::Shape::Noop), ui.cursor().top()));
+                            let response = if selection.is_some() {
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(SELECT_GUTTER);
+                                    ui.vertical(|ui| {
+                                        bubble(
+                                            ui,
+                                            &view,
+                                            message,
+                                            album,
+                                            RunPlace {
+                                                show_sender,
+                                                show_avatar,
+                                                tailed,
+                                            },
+                                            &mut actions,
+                                        )
+                                    })
+                                    .inner
+                                })
+                                .inner
+                            } else {
+                                bubble(
+                                    ui,
+                                    &view,
+                                    message,
+                                    album,
+                                    RunPlace {
+                                        show_sender,
+                                        show_avatar,
+                                        tailed,
+                                    },
+                                    &mut actions,
+                                )
+                            };
+                            if keep_place.as_deref() == Some(message.id.as_str())
+                                && let Some(rect) = ui.ctx().data(|data| {
+                                    data.get_temp::<egui::Rect>(
+                                        bubble_id(&chat.id, &message.id).with("rect"),
+                                    )
+                                })
+                            {
+                                keep_drawn_top = Some(rect.top());
+                            }
+                            if let Some((slot, top)) = flash {
+                                if row_is_anchor && response.is_some() {
+                                    jump_since.set(Some(time));
+                                }
+                                let strength = jump_since
+                                    .get()
+                                    .map_or(0.0, |since| JumpHighlight::strength(time - since));
+                                if strength > 0.0 {
+                                    // Behind the row, across the whole message
+                                    // view, like WhatsApp's.
+                                    let band = Rect::from_x_y_ranges(
+                                        viewport.x_range(),
+                                        top - 3.0..=ui.min_rect().bottom() + 3.0,
+                                    );
+                                    ui.painter().set(
+                                        slot,
+                                        egui::Shape::rect_filled(
+                                            band,
+                                            0.0,
+                                            palette.accent.gamma_multiply(0.22 * strength),
+                                        ),
+                                    );
+                                }
+                                if jump_since.get().is_some() {
+                                    crate::motion::request_frame(ui.ctx());
+                                }
+                            }
+                            if let (Some(selected), Some(response), Some((slot, top))) =
+                                (&selection, &response, band)
+                            {
+                                let checked = selected.contains(&message.id);
+                                let selectable = crate::app::can_select(&message.content);
+                                // While selecting, a click anywhere on the row picks
+                                // the message: its check box, text, links and media,
+                                // and the strip beside it, from one edge of the view
+                                // to the other (#241). Registered after the row, so
+                                // it takes those clicks, and drags, which sweep
+                                // messages rather than text (#246).
+                                // Half the gap to each neighbour, so the space
+                                // between rows picks one of them too.
+                                let row = Rect::from_x_y_ranges(
+                                    viewport.x_range(),
+                                    top..=ui.min_rect().bottom(),
+                                )
+                                .expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
+                                // A voice message's player keeps working, so
+                                // one can be heard without losing the
+                                // selection (#1054): the row picks around its
+                                // controls, never over them. The player drew
+                                // them earlier this frame and left their rect,
+                                // so where the pick reaches never depends on
+                                // where the pointer was a frame ago, and a
+                                // press arriving with the move onto the
+                                // controls still reaches them.
+                                let controls = ui
+                                    .ctx()
+                                    .data(|data| {
+                                        data.get_temp::<Rect>(player_controls_id(
+                                            &chat.id,
+                                            &message.id,
+                                        ))
+                                    })
+                                    .map(|controls| controls.intersect(row))
+                                    .filter(|controls| selectable && controls.is_positive());
+                                let pick_id = bubble_id(&chat.id, &message.id).with("pick");
+                                let sense = if selectable {
+                                    crate::touch::row_sense(ui.ctx())
+                                } else {
+                                    Sense::hover()
+                                };
+                                let pick = match controls {
+                                    None => ui.interact(row, pick_id, sense),
+                                    Some(controls) => {
+                                        let (left, rest) =
+                                            row.split_left_right_at_x(controls.left());
+                                        let (middle, right) =
+                                            rest.split_left_right_at_x(controls.right());
+                                        let (above, rest) =
+                                            middle.split_top_bottom_at_y(controls.top());
+                                        let (_, below) =
+                                            rest.split_top_bottom_at_y(controls.bottom());
+                                        // The left piece keeps the row's id, so focus,
+                                        // the keyboard and the menu stay on it.
+                                        [right, above, below]
+                                            .into_iter()
+                                            .enumerate()
+                                            .filter(|(_, piece)| piece.is_positive())
+                                            .fold(
+                                                ui.interact(left, pick_id, sense),
+                                                |pick, (i, piece)| {
+                                                    pick | ui.interact(
+                                                        piece,
+                                                        pick_id.with(i),
+                                                        sense,
+                                                    )
+                                                },
+                                            )
+                                    }
+                                };
+                                let fill = if checked {
+                                    palette.accent.gamma_multiply(0.16)
+                                } else if pick.hovered() {
+                                    palette.text.gamma_multiply(0.05)
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                ui.painter()
+                                    .set(slot, egui::Shape::rect_filled(row, 0.0, fill));
+                                // Beside the bubble as drawn this frame: the
+                                // response carries the rect it had the frame before.
+                                let drawn = ui
+                                    .ctx()
+                                    .data(|data| {
+                                        data.get_temp::<Rect>(
+                                            bubble_id(&chat.id, &message.id).with("rect"),
+                                        )
+                                    })
+                                    .unwrap_or(response.rect);
+                                let check = Rect::from_center_size(
+                                    pos2(ui.max_rect().left() + SELECT_BOX / 2.0, drawn.center().y),
+                                    Vec2::splat(SELECT_BOX),
+                                );
+                                // Only forwardable messages get a box.
+                                if selectable {
+                                    select_box(ui, &palette, check, checked);
+                                    if pick.has_focus()
+                                        && ui.ctx().data(|data| {
+                                            data.get_temp::<bool>(theme::keyboard_focus_id())
+                                                .unwrap_or(false)
+                                        })
+                                    {
+                                        keyboard_navigation.set(true);
+                                    }
+                                    theme::reveal_focus(&pick);
+                                    theme::focus_outline(ui, pick.id, check.expand(3.0), 4.0);
+                                    pick.widget_info(|| {
+                                        let sender = if message.from_me {
+                                            crate::i18n::gettext(view.locale, "You").into_owned()
+                                        } else {
+                                            (view.names_or)(
+                                                &message.sender,
+                                                message.sender_name.as_deref(),
+                                            )
+                                        };
+                                        let summary: String = message
+                                            .content
+                                            .summary_in(view.locale)
+                                            .chars()
+                                            .take(120)
+                                            .collect();
+                                        let label = crate::i18n::gettext(
+                                            view.locale,
+                                            "Select message from {sender}, {time}: {summary}",
+                                        )
+                                        .replace("{sender}", &sender)
+                                        .replace(
+                                            "{time}",
+                                            &crate::util::moment_stamp(
+                                                view.locale,
+                                                message.timestamp,
+                                            ),
+                                        )
+                                        .replace("{summary}", &summary);
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::CheckBox,
+                                            pick.enabled(),
+                                            checked,
+                                            label,
+                                        )
+                                    });
+                                    #[cfg(any(test, feature = "demo"))]
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(
+                                            bubble_id(&chat.id, &message.id).with("check"),
+                                            check,
+                                        );
+                                    });
+                                }
+                                if !touch_scrolls(ui, &pick) && pick.drag_started() {
+                                    actions.push(Action::SweepMessages {
+                                        anchor: message.id.clone(),
+                                        to: message.id.clone(),
+                                    });
+                                }
+                                let keyboard_clicked = (pick.clicked() && pick.has_focus()
+                                    || response.clicked() && response.has_focus())
+                                    && ui.input(|input| {
+                                        input.raw.events.iter().any(|event| {
+                                            matches!(
+                                                event,
+                                                egui::Event::Key {
+                                                    key: egui::Key::Enter,
+                                                    pressed: true,
+                                                    ..
+                                                }
+                                            )
+                                        })
+                                    });
+                                theme::focus_outline(ui, response.id, check.expand(3.0), 4.0);
+                                let popup = egui::Popup::menu(&pick)
+                                    .open_memory(if pick.secondary_clicked() || keyboard_clicked {
+                                        Some(egui::SetOpenCommand::Bool(true))
+                                    } else {
+                                        None
+                                    })
+                                    .frame(widgets::menu_frame(&palette));
+                                let popup = if keyboard_clicked {
+                                    popup.at_position(row.left_top() + vec2(12.0, 8.0))
+                                } else {
+                                    popup.at_pointer_fixed()
+                                };
+                                popup.show(|ui| {
+                                    selection_menu(
+                                        ui,
+                                        &view,
+                                        &conversation.messages,
+                                        selected,
+                                        &mut actions,
+                                    );
+                                });
+                                if selectable
+                                    && !keyboard_clicked
+                                    && (response.clicked() || pick.clicked())
+                                {
+                                    let shift = ui.input(|input| input.modifiers.shift);
+                                    actions.push(if shift {
+                                        Action::SelectRange(message.id.clone())
+                                    } else {
+                                        Action::ToggleSelected(message.id.clone())
+                                    });
+                                }
+                            } else if let Some(response) = &response
+                                && response.clicked()
+                                && ui.input(|input| input.modifiers.command)
+                                && crate::app::can_select(&message.content)
+                            {
+                                // Ctrl-click (Command-click on macOS) starts a selection.
+                                actions.push(Action::SelectMessage(message.id.clone()));
+                            }
+                            if current && let Some(response) = &response {
+                                // The list's focus ring goes around its
+                                // current message, the bubble only, as a
+                                // focused bubble's own ring does.
+                                if list_focused {
+                                    theme::focus_outline(ui, list_id, response.rect, 10.0);
+                                }
+                                if reveal {
+                                    // As `theme::reveal_focus`: at once, with
+                                    // room for the ring.
+                                    let mut target = response.clone();
+                                    target.rect = target.rect.expand(4.0);
+                                    target.scroll_to_me_animation(
+                                        None,
+                                        egui::style::ScrollAnimation::none(),
+                                    );
+                                }
+                            }
+                            if let Some(response) = response
+                                && row_is_anchor
+                            {
+                                response.scroll_to_me(Some(Align::Center));
+                                anchored = true;
+                            }
+                            ui.unique_id()
+                        },
+                    );
+                    // Built only while a screen reader is attached; the
+                    // probe returns None when AccessKit is off, so idle
+                    // frames pay nothing for the label.
+                    if ui.ctx().accesskit_node_builder(row.inner, |_| ()).is_some() {
+                        let sender = if message.from_me {
+                            crate::i18n::gettext(view.locale, "You").into_owned()
+                        } else {
+                            (view.names_or)(&message.sender, message.sender_name.as_deref())
+                        };
+                        // The same text the bubble draws as its body or caption.
+                        let text = match &message.content {
+                            Content::Text { text, .. } | Content::Interactive { text, .. } => {
+                                Some(text)
+                            }
+                            Content::Image { caption, .. }
+                            | Content::Video { caption, .. }
+                            | Content::Document { caption, .. } => caption.as_ref(),
+                            _ => None,
+                        };
+                        let text = text.map_or_else(String::new, |text| {
+                            markup::plain(text, &mentions_of(&view, message))
                         });
-                    }
-                    if drag_frame
-                        && sweep_pointer.is_some()
-                        && let Some(span) = &mut text_selection
-                        && let Some(row) = swept_to.or(first_row)
-                    {
-                        span.extent = row.to_owned();
-                    }
-                    // A pin made after the newest message keeps its notice at
-                    // the end of the transcript. Like the rows, these lay out
-                    // in the view's width, not one a row before them grew.
-                    for notice in &notices[placed..] {
-                        let rect = view_rect(ui);
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                            pin_notice(ui, &palette, view.locale, view.names_or, notice);
+                        // An album row reads as its bubble draws it: the
+                        // items, every member's quote and reactions, and the
+                        // footer of its last member.
+                        let members = album.unwrap_or(std::slice::from_ref(message));
+                        let last = members.last().unwrap_or(message);
+                        // A call reads the title its bubble draws, which
+                        // depends on who placed it.
+                        let body = if let Some(members) = album {
+                            album_label(&view, members)
+                        } else {
+                            match super::calls::Entry::of(message) {
+                                Some(entry) => crate::a11y::call_description(view.locale, &entry),
+                                None => crate::a11y::content_description(
+                                    view.locale,
+                                    &message.content,
+                                    &text,
+                                ),
+                            }
+                        };
+                        let day =
+                            new_day.then(|| crate::util::day_label(view.locale, message.timestamp));
+                        // The pin notices this row drew above the message.
+                        let pin_notices: Vec<String> = notices[notices_before..placed]
+                            .iter()
+                            .map(|notice| {
+                                pin_notice_label(view.locale, notice, &|id, hint| {
+                                    crate::a11y::without_push_marker(&(view.names_or)(id, hint))
+                                        .to_owned()
+                                })
+                            })
+                            .collect();
+                        let unread = divider.as_ref().is_some_and(|(id, ..)| row_contains(id));
+                        let quoted = members.iter().find_map(|member| member.quoted.as_ref());
+                        let reply = quoted.map(|quoted| {
+                            (
+                                quoted_sender_name(
+                                    &view,
+                                    quoted,
+                                    &crate::i18n::gettext(view.locale, "You"),
+                                ),
+                                markup::plain(
+                                    &quoted.summary_in(view.locale),
+                                    &quote_mentions(&view, quoted),
+                                ),
+                            )
                         });
-                    }
-                    if !typing.is_empty() {
-                        let rect = view_rect(ui);
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                            typing_bubble(ui, &view, &typing);
+                        let all_reactions: Vec<_> = members
+                            .iter()
+                            .flat_map(|member| member.reactions.iter().cloned())
+                            .collect();
+                        let reactions = crate::a11y::reaction_counts(&all_reactions);
+                        // The ticks the bubble shows: a read receipt hidden
+                        // while ours are off reads as delivered, as drawn.
+                        let status = last
+                            .from_me
+                            .then(|| {
+                                crate::a11y::status_word(view.locale, shown_delivery(&view, last))
+                            })
+                            .flatten();
+                        let time = crate::util::clock(last.timestamp);
+                        // Whether the file is there to open, still coming, or why not;
+                        // in an album, the first item that is not there yet.
+                        let attachment = members.iter().find_map(|member| {
+                            crate::a11y::attachment_state(
+                                view.locale,
+                                &member.content,
+                                download_starts_by_itself(&member.content, view.auto_download),
+                            )
                         });
-                    }
-                    ui.add_space(4.0);
-                    // An explicit jump (Ctrl+End, or the return-to-bottom
-                    // button) wins over a message bubble's retained keyboard
-                    // focus; other triggers still defer to it, so an
-                    // automatic pin does not pull the view away from what a
-                    // keyboard-navigating reader is looking at.
-                    if scroll_to_bottom
-                        && (scroll_forced || hold_bottom || !keyboard_navigation.get())
-                        && view.reaction.is_none()
-                    {
-                        ui.scroll_to_rect_animation(
-                            Rect::from_min_size(ui.cursor().min, Vec2::ZERO),
-                            None,
-                            egui::style::ScrollAnimation::none(),
+                        let label = crate::a11y::message_label(
+                            view.locale,
+                            &crate::a11y::MessageLabel {
+                                day: day.as_deref(),
+                                notices: &pin_notices,
+                                unread,
+                                sender: &sender,
+                                body: &body,
+                                time: &time,
+                                status: status.as_deref(),
+                                reply_to: reply
+                                    .as_ref()
+                                    .map(|(name, text)| (name.as_str(), text.as_str())),
+                                forwarded: message.forwarded,
+                                edited: last.edited,
+                                starred: view.starred.is_some_and(|ids| ids.contains(&last.id)),
+                                pinned: view.pins.is_some_and(|ids| ids.contains(&last.id)),
+                                reactions: &reactions,
+                                attachment: attachment.as_deref(),
+                            },
                         );
-                        pinned = true;
+                        super::list_nav::mark_row(
+                            ui.ctx(),
+                            row.inner,
+                            label,
+                            row_of(&starts, index),
+                            total,
+                            row.response.rect,
+                            None,
+                        );
                     }
-                })
-                .response
-                .rect
-                .height();
-            if natural.is_none_or(|natural| (natural - measured).abs() > 0.5) {
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(natural_id, measured));
-                ui.ctx().request_repaint();
-            }
-            if background.clicked() {
-                actions.push(Action::FocusComposer);
-            }
-            // A keyboard PgUp/PgDn/Home/End scroll moves by the next slice of
-            // its eased distance each frame, as an instant scroll: relative
-            // steps compose with the row-height compensation below, and
-            // `scroll_with_delta` releases stick-to-bottom like edge-scroll
-            // above. An instant jump to the end this frame wins over it.
-            if pinned {
-                key_scroll = None;
-            } else if let Some(kind) = pending_scroll
-                && view.reaction.is_none()
-            {
-                // A repeated page key adds a page to the distance left, so a
-                // held key keeps moving; anything else starts over.
-                let page = match kind {
-                    Scroll::PageUp => viewport.height() * 0.9,
-                    Scroll::PageDown => -(viewport.height() * 0.9),
-                    Scroll::Top | Scroll::Bottom => 0.0,
-                };
-                let left = key_scroll
-                    .filter(|scroll| scroll.kind == kind)
-                    .map_or(0.0, |scroll| scroll.remaining);
-                key_scroll = Some(KeyScroll::new(kind, left + page, key_start, key_duration));
-            }
-            if let Some(scroll) = &mut key_scroll {
-                let fraction = scroll.advance(time);
-                let step = match scroll.kind {
-                    Scroll::PageUp | Scroll::PageDown => {
-                        let step = scroll.remaining * fraction;
-                        scroll.remaining -= step;
-                        step
+                    // Laid out this pass, so its node is in this pass's
+                    // tree and may be the list's active descendant.
+                    if current {
+                        active_row = Some(row.inner);
+                        cursor_drawn = true;
                     }
-                    Scroll::Top => offset * fraction,
-                    // Measured again every frame, so messages that arrive
-                    // on the way are included.
-                    Scroll::Bottom => {
-                        -(ui.min_rect().bottom() - viewport.bottom()).max(0.0) * fraction
+                    let measured = ui.cursor().top() - before;
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            text_selection_id.with(&message.id),
+                            Rect::from_min_max(
+                                pos2(viewport.left(), before),
+                                pos2(viewport.right(), before + measured),
+                            ),
+                        );
+                    });
+                    if visible_day.is_none()
+                        && before + measured > viewport.top()
+                        && before < viewport.bottom()
+                    {
+                        visible_day = Some((message.timestamp, day_separator_top));
                     }
-                };
-                ui.scroll_with_delta_animation(
-                    vec2(0.0, step),
-                    egui::style::ScrollAnimation::none(),
-                );
-                ui.ctx().request_repaint();
-            }
-        });
+                    if before + height <= viewport.top() {
+                        grew_above += measured - height;
+                    }
+                    rows.insert(
+                        message.id.clone(),
+                        RowHeight {
+                            height: measured,
+                            pass: Some(pass),
+                        },
+                    );
+                    previous = Some(message);
+                }
+                super::list_nav::set_active(ui.ctx(), list_id, active_row);
+                if let Some((anchor, to)) = &sweep
+                    && let Some(row) = swept_to.or(first_row)
+                    && row != to
+                {
+                    actions.push(Action::SweepMessages {
+                        anchor: anchor.clone(),
+                        to: row.to_owned(),
+                    });
+                }
+                if drag_frame
+                    && sweep_pointer.is_some()
+                    && let Some(span) = &mut text_selection
+                    && let Some(row) = swept_to.or(first_row)
+                {
+                    span.extent = row.to_owned();
+                }
+                // A pin made after the newest message keeps its notice at
+                // the end of the transcript. Like the rows, these lay out
+                // in the view's width, not one a row before them grew.
+                for notice in &notices[placed..] {
+                    let rect = view_rect(ui);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        pin_notice(ui, &palette, view.locale, view.names_or, notice);
+                    });
+                }
+                if !typing.is_empty() {
+                    let rect = view_rect(ui);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        typing_bubble(ui, &view, &typing);
+                    });
+                }
+                ui.add_space(4.0);
+                // An explicit jump (Ctrl+End, or the return-to-bottom
+                // button) wins over a message bubble's retained keyboard
+                // focus; other triggers still defer to it, so an
+                // automatic pin does not pull the view away from what a
+                // keyboard-navigating reader is looking at.
+                if scroll_to_bottom
+                    && (scroll_forced || hold_bottom || !keyboard_navigation.get())
+                    && view.reaction.is_none()
+                {
+                    ui.scroll_to_rect_animation(
+                        Rect::from_min_size(ui.cursor().min, Vec2::ZERO),
+                        None,
+                        egui::style::ScrollAnimation::none(),
+                    );
+                    pinned = true;
+                }
+            })
+            .response
+            .rect
+            .height();
+        if natural.is_none_or(|natural| (natural - measured).abs() > 0.5) {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(natural_id, measured));
+            ui.ctx().request_repaint();
+        }
+        super::back_swipe_edge(ui);
+        if background.clicked() && !crate::touch::active(ui.ctx()) {
+            actions.push(Action::FocusComposer);
+        }
+        // A keyboard PgUp/PgDn/Home/End scroll moves by the next slice of
+        // its eased distance each frame, as an instant scroll: relative
+        // steps compose with the row-height compensation below, and
+        // `scroll_with_delta` releases stick-to-bottom like edge-scroll
+        // above. An instant jump to the end this frame wins over it.
+        if pinned {
+            key_scroll = None;
+        } else if let Some(kind) = pending_scroll
+            && view.reaction.is_none()
+        {
+            // A repeated page key adds a page to the distance left, so a
+            // held key keeps moving; anything else starts over.
+            let page = match kind {
+                Scroll::PageUp => viewport.height() * 0.9,
+                Scroll::PageDown => -(viewport.height() * 0.9),
+                Scroll::Top | Scroll::Bottom => 0.0,
+            };
+            let left = key_scroll
+                .filter(|scroll| scroll.kind == kind)
+                .map_or(0.0, |scroll| scroll.remaining);
+            key_scroll = Some(KeyScroll::new(kind, left + page, key_start, key_duration));
+        }
+        if let Some(scroll) = &mut key_scroll {
+            let fraction = scroll.advance(time);
+            let step = match scroll.kind {
+                Scroll::PageUp | Scroll::PageDown => {
+                    let step = scroll.remaining * fraction;
+                    scroll.remaining -= step;
+                    step
+                }
+                Scroll::Top => offset * fraction,
+                // Measured again every frame, so messages that arrive
+                // on the way are included.
+                Scroll::Bottom => -(ui.min_rect().bottom() - viewport.bottom()).max(0.0) * fraction,
+            };
+            ui.scroll_with_delta_animation(vec2(0.0, step), egui::style::ScrollAnimation::none());
+            ui.ctx().request_repaint();
+        }
+    });
     app.scroll_route
         .place(crate::app::ScrollPane::Messages, output.inner_rect);
     ui.ctx().data_mut(|data| match text_selection {
@@ -4785,8 +4779,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // Show a return-to-bottom button while reading older messages.
     if !at_bottom {
         let rect = output.inner_rect;
+        let size = crate::touch::target(40.0);
         let center = pos2(rect.right() - 34.0, rect.bottom() - 34.0);
-        let button = Rect::from_center_size(center, Vec2::splat(40.0));
+        let button = Rect::from_center_size(center, Vec2::splat(size));
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(button)
@@ -4801,12 +4796,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 spread: 0,
                 color: palette.lift_shadow(),
             }
-            .as_shape(button, CornerRadius::same(20)),
+            .as_shape(button, CornerRadius::same((size / 2.0) as u8)),
         );
         if theme::circle_button(
             &mut child,
             Icon::ArrowDown,
-            40.0,
+            size,
             palette.overlay,
             palette.surface_hover,
             palette.text,
@@ -5079,6 +5074,10 @@ fn reaction_affordance(
     tiles: &[(Rect, String)],
     actions: &mut Vec<Action>,
 ) {
+    // A finger does not hover: it swipes a message to reply and holds it for the rest.
+    if crate::touch::active(ui.ctx()) {
+        return;
+    }
     let bounds = ui.clip_rect().shrink(2.0);
     if bounds.width() < REACTION_AFFORDANCE_SIZE || bounds.height() < REACTION_AFFORDANCE_SIZE {
         return;
@@ -5286,8 +5285,98 @@ fn timer_notice(
         .inner
 }
 
-/// Draws a message row and returns its bubble response for scrolling.
+/// How far a message goes before letting go replies to it, and how far it can go.
+const REPLY_REACHED: f32 = 56.0;
+const REPLY_FARTHEST: f32 = 84.0;
+
+/// The swipeable of a message, for tests.
+pub(crate) fn reply_swipe_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("reply-swipe")
+}
+
+/// Draws a message, which a finger swipes to the right to reply to it.
 fn bubble(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    album: Option<&[Message]>,
+    place: RunPlace,
+    actions: &mut Vec<Action>,
+) -> Option<egui::Response> {
+    use crate::touch::axis;
+    let swipe = if crate::touch::tablet()
+        && view.chat.can_send()
+        && !view.selecting
+        && view.reaction.is_none()
+        && can_reply(&message.content)
+        && !matches!(
+            message.content,
+            Content::PhoneOnly { .. } | Content::DisappearingTimer { .. }
+        )
+        && let Some(rect) = ui
+            .ctx()
+            .data(|data| data.get_temp::<Rect>(bubble_id(&view.chat.id, &message.id).with("rect")))
+    {
+        let id = reply_swipe_id(&view.chat.id, &message.id);
+        axis::swipeable(ui, id, rect, axis::Ways::Right)
+    } else {
+        axis::Swipe::default()
+    };
+    if swipe.offset == 0.0 {
+        return message_row(ui, view, message, album, place, actions);
+    }
+    // It follows a little slower than the finger, as something held by a spring.
+    let offset = (swipe.offset * 0.7).min(REPLY_FARTHEST);
+    let reached = offset >= REPLY_REACHED;
+    if swipe.released.is_some() && reached {
+        actions.push(Action::Reply(message.id.clone()));
+    }
+    let left = ui.clip_rect().left();
+    let row = ui
+        .with_visual_transform(
+            egui::emath::TSTransform::from_translation(vec2(offset, 0.0)),
+            |ui| message_row(ui, view, message, album, place, actions),
+        )
+        .inner;
+    if let Some(rect) = ui
+        .ctx()
+        .data(|data| data.get_temp::<Rect>(bubble_id(&view.chat.id, &message.id).with("rect")))
+    {
+        let part = (offset / REPLY_REACHED).min(1.0);
+        // Beside the message, in the space that it leaves.
+        let x = (rect.left() + offset - 26.0).max(left + 8.0 + 20.0 * part);
+        let circle = Rect::from_center_size(
+            pos2(
+                x,
+                rect.center()
+                    .y
+                    .clamp(ui.clip_rect().top() + 24.0, ui.clip_rect().bottom() - 24.0),
+            ),
+            Vec2::splat(36.0 * (0.5 + 0.5 * part)),
+        );
+        let (fill, ink) = if reached {
+            (view.palette.accent, view.palette.on_accent)
+        } else {
+            (view.palette.overlay, view.palette.secondary)
+        };
+        ui.painter().circle_filled(
+            circle.center(),
+            circle.width() / 2.0,
+            fill.gamma_multiply(part),
+        );
+        theme::paint_icon(
+            ui,
+            Icon::Reply,
+            circle,
+            18.0 * (0.5 + 0.5 * part),
+            ink.gamma_multiply(part),
+        );
+    }
+    row
+}
+
+/// Draws a message row and returns its bubble response for scrolling.
+fn message_row(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
@@ -5337,8 +5426,8 @@ fn bubble(
     let previous = ui.ctx().data(|data| data.get_temp::<Rect>(id.with("rect")));
     if let Some(rect) = previous {
         let strip = Rect::from_x_y_ranges(ui.max_rect().x_range(), rect.y_range());
-        let strip = ui.interact(strip, id.with("row"), Sense::click_and_drag());
-        if strip.clicked() {
+        let strip = ui.interact(strip, id.with("row"), crate::touch::row_sense(ui.ctx()));
+        if strip.clicked() && !crate::touch::active(ui.ctx()) {
             actions.push(Action::FocusComposer);
         }
         if !touch_scrolls(ui, &strip) && strip.drag_started() {
@@ -5491,6 +5580,11 @@ impl egui::plugin::Plugin for SelectionLeash {
     }
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // A finger selects nothing: its drags scroll and swipe.
+        if crate::touch::tablet() && crate::touch::active(ctx) {
+            self.holding = false;
+            return;
+        }
         let Some(view) = *self.view.lock().unwrap_or_else(|p| p.into_inner()) else {
             self.holding = false;
             return;
@@ -7657,9 +7751,11 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
         .frame(widgets::menu_frame(&palette))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("reaction-summary")
-                .show(ui, |ui| {
+            crate::touch::axis::row(
+                ui,
+                "reaction-summary",
+                egui::ScrollArea::horizontal(),
+                |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let own = own_reaction(message);
@@ -7676,7 +7772,8 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                             }
                         }
                     });
-                });
+                },
+            );
             widgets::menu_separator(ui, &palette);
             // Each row names its emoji only when the list mixes several: with
             // one, the summary above already says it. The list takes the
@@ -7864,7 +7961,12 @@ pub(crate) fn menu_width(
     let quick = quick_reactions(message, reaction_emoji).len() as f32 + 1.0;
     let labels = message_menu_labels(locale);
     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    widgets::menu_width(ui, &refs, true).max(quick * 36.0 + 12.0)
+    widgets::menu_width(ui, &refs, true).max(quick * (reaction_size() + 2.0) + 12.0)
+}
+
+/// The size of one emoji in the row of quick reactions.
+fn reaction_size() -> f32 {
+    if crate::touch::tablet() { 44.0 } else { 34.0 }
 }
 
 /// Every label the menu of a message other than a call can show, in `locale`.
@@ -8096,8 +8198,28 @@ fn selection_delete_items(
     }
 }
 
-/// Offers actions supported by the selected message, including private replies for eligible group senders.
+/// The message menu. On the tablet it scrolls where the window is lower than its rows, as above the keyboard.
 fn context_menu(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    origin: MenuOrigin,
+    actions: &mut Vec<Action>,
+) {
+    if !crate::touch::tablet() {
+        message_menu(ui, view, message, origin, actions);
+        return;
+    }
+    let room = ui.ctx().content_rect().height() - 28.0;
+    egui::ScrollArea::vertical()
+        .id_salt("message-menu")
+        .max_height(room)
+        .min_scrolled_height(room)
+        .show(ui, |ui| message_menu(ui, view, message, origin, actions));
+}
+
+/// Offers actions supported by the selected message, including private replies for eligible group senders.
+fn message_menu(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
@@ -8112,14 +8234,15 @@ fn context_menu(
     }
     let mine = own_reaction(message);
     ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), 34.0),
+        vec2(ui.available_width(), reaction_size()),
         Layout::left_to_right(Align::Center),
         |ui| {
+            let size = Vec2::splat(reaction_size());
             ui.spacing_mut().item_spacing.x = 2.0;
             for emoji in quick_reactions(message, view.reaction_emoji) {
                 let chosen = mine == Some(emoji);
                 let line = widgets::line(ui, emoji, theme::regular(20.0), palette.text, 40.0, 1);
-                let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 // Screen readers speak the emoji's name.
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), emoji)
@@ -8156,7 +8279,7 @@ fn context_menu(
                     ui.close();
                 }
             }
-            let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             // The tooltip doubles as the screen reader's label.
             let more = crate::i18n::gettext(view.locale, "React with any emoji").into_owned();
             response.widget_info(|| {
@@ -8696,6 +8819,39 @@ fn sender_info_action(message: &Message) -> Action {
 /// Where the message menu records its first item for this pass.
 fn menu_first_item_id(chat: &str, message: &str) -> egui::Id {
     bubble_id(chat, message).with("menu-first-item")
+}
+
+/// The way from a chat back to the list, in a window that shows one of them.
+fn back_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    if palette.vibrant() {
+        ui.add_space(BUTTON_GAP);
+    }
+    let back_glass = ui.painter().add(egui::Shape::Noop);
+    // On the Calls tab the list underneath is the call
+    // history.
+    let back_label = if app.page == crate::model::Page::Calls {
+        crate::i18n::gettext(app.locale, "Back to the calls").into_owned()
+    } else {
+        crate::i18n::gettext(app.locale, "Back to chats").into_owned()
+    };
+    let back = theme::icon_button(
+        ui,
+        Icon::ArrowLeft,
+        18.0,
+        palette.secondary,
+        palette.text,
+        &back_label,
+    )
+    .tab_stop(Stop::Back);
+    if palette.vibrant() {
+        ui.painter()
+            .set(back_glass, glass_button(palette, back.rect));
+    }
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(back_button_id(), back.rect));
+    if back.clicked() {
+        app.actions.push(Action::CloseChat);
+    }
 }
 
 /// Whether the message menu offers Reply. A call in the chat is a record,
@@ -9622,111 +9778,117 @@ fn carousel(
             data.remove::<Rect>(id.with(("carousel-arrow", direction)));
         });
     }
-    let output = egui::ScrollArea::horizontal()
-        .id_salt(("carousel", &message.chat, &message.id))
-        .max_width(width)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .auto_shrink([false, true])
-        .show_viewport(ui, |ui, viewport| {
-            let strip = ui
-                .with_layout(Layout::left_to_right(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.x = CAROUSEL_GAP;
-                    for (index, child) in card.carousel.iter().enumerate() {
-                        let row = carousel_row(message, index, child);
-                        ui.push_id(("carousel-card", index), |ui| {
-                            let response = Frame::new()
-                                .fill(if message.from_me {
-                                    view.palette.bubble_out
-                                } else {
-                                    view.palette.bubble_in
-                                })
-                                .corner_radius(10)
-                                .inner_margin(Margin {
-                                    left: 10,
-                                    right: 10,
-                                    top: 6,
-                                    bottom: 5,
-                                })
-                                .show(ui, |ui| {
-                                    ui.set_width(card_width);
-                                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+    let carousel_id =
+        ui.make_persistent_id(egui::IdSalt::new(("carousel", &message.chat, &message.id)));
+    let sideways = egui::Vec2b::new(true, false);
+    let output = crate::touch::axis::around(ui, carousel_id, sideways, |ui| {
+        egui::ScrollArea::horizontal()
+            .id_salt(("carousel", &message.chat, &message.id))
+            .max_width(width)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, true])
+            .show_viewport(ui, |ui, viewport| {
+                let strip = ui
+                    .with_layout(Layout::left_to_right(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.x = CAROUSEL_GAP;
+                        for (index, child) in card.carousel.iter().enumerate() {
+                            let row = carousel_row(message, index, child);
+                            ui.push_id(("carousel-card", index), |ui| {
+                                let response = Frame::new()
+                                    .fill(if message.from_me {
+                                        view.palette.bubble_out
+                                    } else {
+                                        view.palette.bubble_in
+                                    })
+                                    .corner_radius(10)
+                                    .inner_margin(Margin {
+                                        left: 10,
+                                        right: 10,
+                                        top: 6,
+                                        bottom: 5,
+                                    })
+                                    .show(ui, |ui| {
                                         ui.set_width(card_width);
-                                        if child.image.is_some() {
-                                            carousel_picture(
-                                                ui, view, message, index, child, card_width,
-                                                actions,
+                                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                            ui.set_width(card_width);
+                                            if child.image.is_some() {
+                                                carousel_picture(
+                                                    ui, view, message, index, child, card_width,
+                                                    actions,
+                                                );
+                                            }
+                                            if !child.body.is_empty() {
+                                                rich_body(
+                                                    ui,
+                                                    view,
+                                                    &row,
+                                                    &child.body,
+                                                    card_width,
+                                                    None,
+                                                    Some(card_width),
+                                                    actions,
+                                                );
+                                            }
+                                            interactive_buttons(
+                                                ui, view, &row, child, card_width, actions,
                                             );
-                                        }
-                                        if !child.body.is_empty() {
-                                            rich_body(
-                                                ui,
-                                                view,
-                                                &row,
-                                                &child.body,
-                                                card_width,
-                                                None,
-                                                Some(card_width),
-                                                actions,
-                                            );
-                                        }
-                                        interactive_buttons(
-                                            ui, view, &row, child, card_width, actions,
-                                        );
+                                        });
                                     });
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(
+                                        bubble_id(&message.chat, &message.id)
+                                            .with(("carousel-card", index)),
+                                        response.response.rect,
+                                    )
                                 });
-                            ui.ctx().data_mut(|data| {
-                                data.insert_temp(
-                                    bubble_id(&message.chat, &message.id)
-                                        .with(("carousel-card", index)),
-                                    response.response.rect,
-                                )
                             });
-                        });
-                    }
-                })
-                .response
-                .rect;
-            let limit = (strip.width() - viewport.width()).max(0.0);
-            let visible = Rect::from_min_size(
-                pos2(strip.left() + viewport.left(), strip.top()),
-                vec2(viewport.width(), strip.height()),
-            );
-            if limit > 1.0 {
-                for direction in [-1, 1] {
-                    let available = if direction < 0 {
-                        viewport.left() > 1.0
-                    } else {
-                        viewport.left() < limit - 1.0
-                    };
-                    if !available {
-                        continue;
-                    }
-                    let x = if direction < 0 {
-                        visible.left() + 26.0
-                    } else {
-                        visible.right() - 26.0
-                    };
-                    let rect =
-                        Rect::from_center_size(pos2(x, visible.center().y), Vec2::splat(40.0));
-                    let arrow = carousel_arrow(
-                        ui,
-                        view.locale,
-                        &view.palette,
-                        rect,
-                        id.with(("carousel-arrow", direction)),
-                        direction < 0,
-                    );
-                    if arrow.clicked() {
-                        let step = card_width + 20.0 + CAROUSEL_GAP;
-                        let target = (viewport.left() + direction as f32 * step).clamp(0.0, limit);
-                        // Issue this inside the horizontal ScrollArea so the
-                        // conversation's vertical scroll cannot consume it.
-                        ui.scroll_with_delta(vec2(viewport.left() - target, 0.0));
+                        }
+                    })
+                    .response
+                    .rect;
+                let limit = (strip.width() - viewport.width()).max(0.0);
+                let visible = Rect::from_min_size(
+                    pos2(strip.left() + viewport.left(), strip.top()),
+                    vec2(viewport.width(), strip.height()),
+                );
+                if limit > 1.0 {
+                    for direction in [-1, 1] {
+                        let available = if direction < 0 {
+                            viewport.left() > 1.0
+                        } else {
+                            viewport.left() < limit - 1.0
+                        };
+                        if !available {
+                            continue;
+                        }
+                        let x = if direction < 0 {
+                            visible.left() + 26.0
+                        } else {
+                            visible.right() - 26.0
+                        };
+                        let rect =
+                            Rect::from_center_size(pos2(x, visible.center().y), Vec2::splat(40.0));
+                        let arrow = carousel_arrow(
+                            ui,
+                            view.locale,
+                            &view.palette,
+                            rect,
+                            id.with(("carousel-arrow", direction)),
+                            direction < 0,
+                        );
+                        if arrow.clicked() {
+                            let step = card_width + 20.0 + CAROUSEL_GAP;
+                            let target =
+                                (viewport.left() + direction as f32 * step).clamp(0.0, limit);
+                            // Issue this inside the horizontal ScrollArea so the
+                            // conversation's vertical scroll cannot consume it.
+                            ui.scroll_with_delta(vec2(viewport.left() - target, 0.0));
+                        }
                     }
                 }
-            }
-            visible
-        });
+                visible
+            })
+    });
     ui.ctx()
         .data_mut(|data| data.insert_temp(id.with("carousel-viewport"), output.inner));
 }
@@ -10692,7 +10854,11 @@ fn rich_body(
     let response = ui.interact(
         selection_rect,
         id.with("body-text"),
-        Sense::CLICK | Sense::DRAG,
+        if crate::touch::active(ui.ctx()) {
+            Sense::CLICK
+        } else {
+            Sense::CLICK | Sense::DRAG
+        },
     );
     // The expanded target owns pointer input in the padding. Preserve the
     // bubble gestures that lived there before, while double-clicks on actual
@@ -10733,7 +10899,7 @@ fn rich_body(
         rect.min
     };
     if visible || selection_alive {
-        if touch_scrolls(ui, &response) {
+        if touch_scrolls(ui, &response) || crate::touch::active(ui.ctx()) {
             markup::paint_unselectable(ui, &laid, &response, origin, palette.text, visible);
         } else {
             markup::paint_selectable(ui, &laid, &response, origin, palette.text, visible);
@@ -12787,8 +12953,12 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
         .y;
     let row_height = (line_height + COMPOSER_PADDING)
         .round()
-        .max(COMPOSER_CONTROL);
+        .max(crate::touch::target(COMPOSER_CONTROL));
     let button = row_height;
+    if let Some(origin) = app.voice_hold {
+        voice_hold::strip(app, ui, origin, row_height, elapsed, listening);
+        return;
+    }
     // As in WhatsApp: discard at the start, the light and the time, the
     // waveform across the rest, and send at the end.
     ui.allocate_ui_with_layout(

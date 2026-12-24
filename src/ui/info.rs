@@ -127,10 +127,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) -> Option<Rect> {
 /// The panel as a page over the whole conversation in a narrow window.
 pub fn show_overlay(app: &mut App, ctx: &egui::Context, region: Rect) {
     let width = region.width();
+    let swipe = crate::touch::axis::swiped(ctx, close_swipe_id());
+    let region = region.translate(egui::vec2(swipe.offset, 0.0));
+    if swipe
+        .released
+        .is_some_and(|speed| crate::touch::axis::carried(swipe.offset, speed, width))
+    {
+        crate::touch::axis::keep(ctx, close_swipe_id());
+        app.actions.push(Action::CloseInfo);
+    }
     pane::overlay(app, ctx, "chat-info-overlay", width, region, |app, ui| {
         contents(app, ui, true)
     });
     ctx.data_mut(|data| data.insert_temp(docked_id(), false));
+}
+
+/// The swipe to the right that closes the panel where it lies over the chat.
+fn close_swipe_id() -> egui::Id {
+    egui::Id::unique("chat-info-swipe")
+}
+
+fn close_swipe(ui: &egui::Ui, overlay: bool) {
+    if overlay {
+        let page = ui.clip_rect();
+        crate::touch::axis::swipeable(ui, close_swipe_id(), page, crate::touch::axis::Ways::Right);
+    }
 }
 
 /// Whether the panel was docked (`true`) or laid over the chat (`false`)
@@ -340,17 +361,16 @@ fn overview(app: &mut App, ui: &mut egui::Ui, id: &str, overlay: bool) {
         (Icon::X, crate::i18n::gettext(app.locale, "Close"))
     };
     header(app, ui, icon, &close, &title, Action::CloseInfo, false);
-    egui::ScrollArea::vertical()
-        .id_salt(("chat-info", id))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            Frame::new()
-                .inner_margin(Margin::symmetric(MARGIN as i8, 12))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    identity(app, ui, &shown, overlay);
-                });
-        });
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, ("chat-info", id), area, |ui| {
+        super::info::close_swipe(ui, overlay);
+        Frame::new()
+            .inner_margin(Margin::symmetric(MARGIN as i8, 12))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                identity(app, ui, &shown, overlay);
+            });
+    });
 }
 
 /// Opens a profile picture in the image viewer. It belongs to no message, so

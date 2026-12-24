@@ -685,7 +685,7 @@ fn native_options(
         .with_app_id(if demo {
             "zapfast-demo".to_owned()
         } else {
-            fastframe_desktop::desktop_entry("zapfast")
+            zapfast::APP_ID.to_owned()
         });
     // The remembered size and position, from the settings, over the default
     // size. Demo runs keep their fixed screenshot size.
@@ -828,6 +828,10 @@ impl eframe::App for Shell {
 
         #[cfg(feature = "demo")]
         self.demo_input(_ctx, _input);
+
+        zapfast::touch::announce(_ctx, _input);
+        zapfast::touch::back(_input);
+        zapfast::touch::axis::steer(_ctx, _input);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -836,10 +840,17 @@ impl eframe::App for Shell {
         self.stalls = stalls;
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut stalls = std::mem::take(&mut self.stalls);
         stalls.ui(|| self.window_ui(ui));
         self.stalls = stalls;
+        #[cfg(target_os = "linux")]
+        if let Some(window) = frame.winit_window()
+            && let Some(surrounding) = zapfast::ime::surrounding(ui.ctx(), &self.app)
+        {
+            use winit::platform::wayland::WindowExtWayland as _;
+            window.set_ime_surrounding_text(Some(surrounding));
+        }
     }
 
     /// Saves essential state before the window closes.

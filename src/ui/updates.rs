@@ -161,43 +161,42 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let mut actions = Vec::new();
     // The rows start right under the header, as the chat header's line.
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical()
-        .id_salt("status-list")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if groups.is_empty() {
-                let (title, body) = if app.statuses_loaded {
-                    (
-                        gettext(app.locale, "No updates"),
-                        gettext(
-                            app.locale,
-                            "Status updates from your contacts, and the ones you post, appear here for 24 hours.",
-                        ),
-                    )
-                } else {
-                    (
-                        gettext(app.locale, "Loading…"),
-                        gettext(app.locale, "Reading this account's status updates."),
-                    )
-                };
-                Frame::new()
-                    .inner_margin(Margin::symmetric(24, 0))
-                    .show(ui, |ui| {
-                        widgets::empty_state(
-                            ui,
-                            &palette,
-                            Icon::CircleDashed,
-                            title.as_ref(),
-                            body.as_ref(),
-                        );
-                    });
-                return;
-            }
-            for group in &groups {
-                row(app, ui, group, &mut actions);
-            }
-        });
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    crate::touch::axis::column(ui, "status-list", area, |ui| {
+        super::chats::section_swipe(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if groups.is_empty() {
+            let (title, body) = if app.statuses_loaded {
+                (
+                    gettext(app.locale, "No updates"),
+                    gettext(
+                        app.locale,
+                        "Status updates from your contacts, and the ones you post, appear here for 24 hours.",
+                    ),
+                )
+            } else {
+                (
+                    gettext(app.locale, "Loading…"),
+                    gettext(app.locale, "Reading this account's status updates."),
+                )
+            };
+            Frame::new()
+                .inner_margin(Margin::symmetric(24, 0))
+                .show(ui, |ui| {
+                    widgets::empty_state(
+                        ui,
+                        &palette,
+                        Icon::CircleDashed,
+                        title.as_ref(),
+                        body.as_ref(),
+                    );
+                });
+            return;
+        }
+        for group in &groups {
+            row(app, ui, group, &mut actions);
+        }
+    });
     app.actions.extend(actions);
 }
 

@@ -40,6 +40,19 @@ const DIVIDER: f32 = 24.0;
 /// The left margin of the chat list's and the conversation's headers.
 const HEADER_MARGIN: f32 = 14.0;
 
+/// The rail's sizes on the tablet: every plate a finger's size, with the same room around it.
+pub(crate) fn width() -> f32 {
+    WIDTH - PLATE + plate()
+}
+
+fn plate() -> f32 {
+    crate::touch::target(PLATE)
+}
+
+fn avatar() -> f32 {
+    if crate::touch::tablet() { 40.0 } else { AVATAR }
+}
+
 /// Where the rail was laid out, for layout tests.
 pub(crate) fn rect_id() -> egui::Id {
     egui::Id::unique("nav-rail")
@@ -55,7 +68,7 @@ pub fn destination_id(destination: Destination) -> egui::Id {
 /// screen. The caption buttons ZapFast draws on the left (GNOME) are not
 /// counted here: headers measure their room from `ui::caption_room`.
 pub fn lights_overhang(ctx: &egui::Context) -> f32 {
-    lights_past(ctx, WIDTH)
+    lights_past(ctx, width())
 }
 
 /// How far the macOS traffic lights reach into a header that starts `left`
@@ -226,7 +239,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     // this narrow width, and it would save it as the list's width.
     let panel = egui::Panel::left("chat-rail")
         .resizable(false)
-        .exact_size(WIDTH)
+        .exact_size(self::width())
         .show_separator_line(false)
         .frame(
             Frame::new()
@@ -270,14 +283,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .into_iter()
         .filter(|destination| destination.offered(app))
         .collect();
-        let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
+        let foot = bottom.len() as f32 * (plate() + GAP) + GAP + avatar() + GAP;
         let top = [
             Destination::Chats,
             Destination::Calls,
             Destination::Updates,
             Destination::Communities,
         ];
-        let minimum = top.len() as f32 * PLATE
+        let minimum = top.len() as f32 * plate()
             + (top.len() - 1) as f32 * GAP
             + foot
             + if hidden {
@@ -307,7 +320,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 if index > 0 {
                     ui.add_space(GAP);
                 }
-                destination_button(app, ui, &palette, destination, PLATE);
+                destination_button(app, ui, &palette, destination, plate());
             }
             if hidden {
                 // A cell of its own under the top buttons: nothing above it moves
@@ -334,11 +347,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             ui.add_space(rest);
             for destination in bottom {
                 ui.add_space(GAP);
-                destination_button(app, ui, &palette, destination, PLATE);
+                destination_button(app, ui, &palette, destination, plate());
             }
             ui.add_space(GAP);
             ui.vertical_centered(|ui| {
-                super::accounts::avatar_button(app, ui, AVATAR).tab_stop(Stop::Profile);
+                super::accounts::avatar_button(app, ui, avatar()).tab_stop(Stop::Profile);
             });
         });
     });
@@ -472,7 +485,7 @@ fn destination_button(
         }
     };
     let (cell, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let plate = Rect::from_center_size(cell.center(), Vec2::splat(PLATE));
+    let plate = Rect::from_center_size(cell.center(), Vec2::splat(plate()));
     let response = ui
         .interact(plate, destination_id(destination), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -534,6 +547,164 @@ fn destination_button(
         let actions = destination.actions(app);
         app.actions.extend(actions);
     }
+}
+
+/// The sections of the bar at the bottom, in its order.
+const SECTIONS: [Destination; 5] = [
+    Destination::Chats,
+    Destination::Updates,
+    Destination::Communities,
+    Destination::Calls,
+    Destination::Settings,
+];
+
+/// How tall the bar at the bottom is.
+const BAR: f32 = 64.0;
+
+/// Where the bar was laid out, for layout tests.
+#[cfg(test)]
+pub(crate) fn bar_id() -> egui::Id {
+    egui::Id::unique("section-bar")
+}
+
+/// The sections as a bar along the bottom of a narrow window, where a thumb reaches them. Away while something is
+/// typed: the keyboard has taken half of the screen then.
+pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
+    if ui.is_enabled() && ui.ctx().text_edit_focused() {
+        return;
+    }
+    let palette = app.palette;
+    let panel = egui::Panel::bottom("section-bar")
+        .resizable(false)
+        .exact_size(BAR)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(palette.rail()).inner_margin(Margin::ZERO));
+    let response = panel.show(ui, |ui| {
+        let bar = ui.max_rect();
+        ui.painter()
+            .hline(bar.x_range(), bar.top() + 0.5, (1.0, palette.outline));
+        let cell = bar.width() / SECTIONS.len() as f32;
+        for (index, section) in SECTIONS.into_iter().enumerate() {
+            let left = bar.left() + cell * index as f32;
+            let rect = Rect::from_min_size(egui::pos2(left, bar.top()), vec2(cell, BAR));
+            section_button(app, ui, &palette, section, rect);
+        }
+    });
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(bar_id(), response.response.rect));
+    #[cfg(not(test))]
+    let _ = response;
+}
+
+fn section_button(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    section: Destination,
+    rect: Rect,
+) {
+    let (icon, label) = match section {
+        Destination::Updates => (Icon::CircleDashed, gettext(app.locale, "Updates")),
+        Destination::Communities => (Icon::Users, gettext(app.locale, "Communities")),
+        Destination::Calls => (Icon::Phone, gettext(app.locale, "Calls")),
+        Destination::Settings => (Icon::Settings, gettext(app.locale, "Settings")),
+        _ => (Icon::MessageCircle, gettext(app.locale, "Chats")),
+    };
+    // The archive and the starred messages are lists of chats too.
+    let lit = section.lit(app) || section == Destination::Chats && app.page == Page::Chats;
+    let response = ui.interact(rect, destination_id(section), Sense::click());
+    theme::reveal_focus(&response);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, label.as_ref())
+    });
+    let ink = if lit { palette.text } else { palette.secondary };
+    let mark = Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + 22.0),
+        vec2(56.0, 30.0),
+    );
+    if lit {
+        ui.painter()
+            .rect_filled(mark, 15.0, palette.accent.gamma_multiply(0.24));
+    } else if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(mark, 15.0, palette.surface_hover);
+    }
+    theme::paint_icon(ui, icon, mark, 22.0, ink);
+    ui.painter().text(
+        egui::pos2(rect.center().x, rect.top() + 48.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        theme::medium(11.5),
+        ink,
+    );
+    let count = match section {
+        Destination::Chats => app.unread_chat_count(),
+        Destination::Communities => app
+            .communities
+            .iter()
+            .map(|community| app.community_unread(community))
+            .sum::<usize>() as u32,
+        _ => 0,
+    };
+    if count > 0 {
+        widgets::icon_badge(
+            ui,
+            palette,
+            Rect::from_center_size(mark.center(), Vec2::splat(22.0)),
+            count,
+            None,
+            mark.right() + 8.0,
+        );
+    }
+    if response.clicked() {
+        app.actions.extend(section.actions(app));
+    }
+}
+
+/// What leads to the section beside the one shown, `forward` or back; nothing past either end. Settings is a page of
+/// its own, which a swipe does not open.
+pub(super) fn neighbour(app: &App, forward: bool) -> Option<Vec<Action>> {
+    let swiped = &SECTIONS[..SECTIONS.len() - 1];
+    let at = swiped.iter().position(|section| section.lit(app))?;
+    let next = if forward { at + 1 } else { at.checked_sub(1)? };
+    swiped.get(next).map(|section| section.actions(app))
+}
+
+/// The lists that the rail shows and the bar at the bottom has no room for.
+pub(super) fn more_menu(app: &mut App, button: &egui::Response) {
+    let lists = [
+        (
+            Destination::AllUnread,
+            Icon::Inbox,
+            gettext(app.locale, "All accounts"),
+        ),
+        (
+            Destination::Starred,
+            Icon::Star,
+            gettext(app.locale, "Starred"),
+        ),
+        (
+            Destination::Archived,
+            Icon::Archive,
+            gettext(app.locale, "Archived"),
+        ),
+        (
+            Destination::Locked,
+            Icon::Lock,
+            gettext(app.locale, "Locked chats"),
+        ),
+    ];
+    fastframe_ui::Menu::new()
+        .id(button.id.with("popup"))
+        .min_width(220.0)
+        .show(button, |ui| {
+            for (list, icon, label) in &lists {
+                if list.offered(app) && super::menu::item(ui, Some(*icon), label) {
+                    let actions = list.actions(app);
+                    app.actions.extend(actions);
+                }
+            }
+        });
 }
 
 #[cfg(test)]

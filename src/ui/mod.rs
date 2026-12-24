@@ -35,6 +35,18 @@ pub mod update;
 pub mod updates;
 mod viewfinder;
 mod voice_bar;
+mod voice_hold;
+
+/// The text of a text field that the input method may read around the cursor.
+pub(crate) fn field_text(app: &App, field: egui::Id) -> Option<&str> {
+    if field == conversation::composer_id() {
+        Some(&app.composer)
+    } else if field == egui::Id::unique("chat-search") {
+        Some(&app.search)
+    } else {
+        None
+    }
+}
 pub mod widgets;
 
 use egui::{Align2, CornerRadius, Frame, Margin, Stroke, vec2};
@@ -47,6 +59,7 @@ use crate::theme::{self, Icon};
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
+    crate::touch::note(ctx);
     track_keyboard_focus(ctx);
     info::release_thumbnails(app, ctx);
     picker::release_gif_animations(app, ctx);
@@ -115,11 +128,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let slide = narrow_slide(ctx, view);
     // A call the reader stepped away from keeps a strip along the bottom.
     call::strip(app, ui);
+    let leaving = back_swipe(app, ctx, narrow && !list_only);
     match slide {
+        _ if narrow && crate::touch::tablet() && slide.is_none() => {
+            swiped_view(app, ui, list_only, leaving);
+        }
         Some(progress) => slide_in(app, ui, list_only, progress),
         None => main_view(app, ui, list_only),
     }
-    slide_shield(ctx, narrow, slide.is_some());
+    slide_shield(
+        ctx,
+        narrow,
+        slide.is_some() || leaving.is_some_and(|swipe| !swipe.finger),
+    );
     focus::finish(ctx, main_navigation);
     update::show(app, ctx);
     picker::show(app, ctx);
@@ -302,6 +323,131 @@ fn slide_in(app: &mut App, ui: &mut egui::Ui, list_only: bool, progress: f32) {
         .data_mut(|data| data.remove::<bool>(chats::slide_copy_id()));
 }
 
+/// The swipe from the left that leads back from a chat or a page in a narrow window.
+pub(crate) fn back_swipe_id() -> egui::Id {
+    egui::Id::unique("narrow-back-swipe")
+}
+
+/// Lets a finger swipe the page being drawn back to the list, wherever nothing on it takes the swipe for itself.
+pub(crate) fn back_swipe_target(ui: &egui::Ui) {
+    if crate::touch::tablet() && narrow(ui.ctx()) {
+        crate::touch::axis::swipeable(
+            ui,
+            back_swipe_id(),
+            ui.clip_rect(),
+            crate::touch::axis::Ways::Right,
+        );
+    }
+}
+
+/// The left edge of the page leads back even over what takes a swipe for itself. Call at the page's end.
+pub(crate) fn back_swipe_edge(ui: &egui::Ui) {
+    if crate::touch::tablet() && narrow(ui.ctx()) {
+        let page = ui.clip_rect();
+        let edge = page.with_max_x(page.left() + (0.12 * page.width()).max(BACK_EDGE));
+        crate::touch::axis::swipeable(ui, back_swipe_id(), edge, crate::touch::axis::Ways::Right);
+    }
+}
+
+/// How wide the edge is that always leads back, in points.
+const BACK_EDGE: f32 = 80.0;
+
+/// How far the view on top has been swiped away, and whether a finger still holds it.
+#[derive(Clone, Copy)]
+struct Leaving {
+    offset: f32,
+    finger: bool,
+}
+
+/// Follows the swipe back. Let go far enough or fast enough, the view slides out by itself and then closes; else it
+/// returns to its place.
+fn back_swipe(app: &mut App, ctx: &egui::Context, open: bool) -> Option<Leaving> {
+    let id = back_swipe_id();
+    let out_id = id.with("out");
+    if !open {
+        ctx.data_mut(|data| data.remove::<(f32, f64)>(out_id));
+        return None;
+    }
+    let width = ctx.content_rect().width();
+    let now = ctx.input(|input| input.time);
+    let swipe = crate::touch::axis::swiped(ctx, id);
+    if let Some(speed) = swipe.released
+        && crate::touch::axis::carried(swipe.offset, speed, width)
+    {
+        crate::touch::axis::keep(ctx, id);
+        ctx.data_mut(|data| data.insert_temp(out_id, (swipe.offset, now)));
+    }
+    if let Some((from, since)) = ctx.data(|data| data.get_temp::<(f32, f64)>(out_id)) {
+        let part = ((now - since) / 0.16) as f32;
+        ctx.request_repaint();
+        if part >= 1.0 {
+            ctx.data_mut(|data| data.remove::<(f32, f64)>(out_id));
+            // It is gone already: the list comes without a slide of its own.
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::unique("narrow-view"), NarrowView::List)
+            });
+            app.actions.push(if app.page == Page::Settings {
+                Action::Open(Page::Chats)
+            } else {
+                Action::CloseChat
+            });
+        }
+        let offset = egui::lerp(from..=width, 1.0 - (1.0 - part.clamp(0.0, 1.0)).powi(2));
+        return Some(Leaving {
+            offset,
+            finger: false,
+        });
+    }
+    (swipe.offset > 0.0).then_some(Leaving {
+        offset: swipe.offset,
+        finger: swipe.moving,
+    })
+}
+
+/// The view of a narrow window on the tablet, moved by a swipe back with the list beneath it.
+fn swiped_view(app: &mut App, ui: &mut egui::Ui, list_only: bool, leaving: Option<Leaving>) {
+    let rect = ui.available_rect_before_wrap();
+    // Made in every frame, so what is drawn after it keeps its ids, and with them its scroll position.
+    let mut beneath = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let Some(Leaving { offset, .. }) = leaving else {
+        main_view(app, ui, list_only);
+        return;
+    };
+    beneath.set_clip_rect(rect.with_max_x(rect.left() + offset));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(chats::slide_copy_id(), true));
+    beneath.disable();
+    // What closes shows what it covers; only its page decides which list that is.
+    chats::full_show(app, &mut beneath);
+    ui.ctx()
+        .data_mut(|data| data.remove::<bool>(chats::slide_copy_id()));
+    let layer = ui.layer_id();
+    let first = ui
+        .ctx()
+        .graphics(|graphics| graphics.get(layer).map(|list| list.next_idx()));
+    let edge = ui.painter().add(egui::Shape::Noop);
+    main_view(app, ui, list_only);
+    let left = rect.left();
+    ui.painter()
+        .set(edge, egui::Shape::rect_filled(rect, 0.0, app.palette.panel));
+    ui.ctx().graphics_mut(|graphics| {
+        let list = graphics.entry(layer);
+        let end = list.next_idx();
+        list.transform_range(
+            first.unwrap_or(egui::layers::ShapeIdx(0)),
+            end,
+            egui::emath::TSTransform::from_translation(vec2(offset, 0.0)),
+        );
+    });
+    ui.painter().rect_filled(
+        rect.with_max_x(left + offset),
+        0.0,
+        egui::Color32::from_black_alpha(
+            (90.0 * (1.0 - offset / rect.width()).clamp(0.0, 1.0)) as u8,
+        ),
+    );
+}
+
 /// A slide moves what is drawn but not where presses land, so while one
 /// runs an empty area over the window takes the pointer: nothing is clicked,
 /// hovered or scrolled where it is not drawn. A narrow window keeps the area
@@ -333,8 +479,16 @@ pub(crate) const NARROW_WIDTH: f32 = 620.0;
 
 /// Whether the window is too narrow to show the chat list beside a chat.
 pub(crate) fn narrow(ctx: &egui::Context) -> bool {
-    ctx.content_rect().width() < NARROW_WIDTH
+    let limit = if crate::touch::tablet() {
+        TABLET_NARROW_WIDTH
+    } else {
+        NARROW_WIDTH
+    };
+    ctx.content_rect().width() < limit
 }
+
+/// The same on the tablet, as WhatsApp for Android has it: two panes across, one pane upright and in half a screen.
+const TABLET_NARROW_WIDTH: f32 = 900.0;
 
 fn central_background(app: &App) -> egui::Color32 {
     // The Calls tab shows the open chat beside its history, or its own pane.
@@ -911,7 +1065,7 @@ fn title_strip(app: &App, ui: &mut egui::Ui) {
             let rect = ui.max_rect();
             titlebar_drag(ui, rect);
             let ppp = ui.ctx().pixels_per_point();
-            let left = ((rect.left() + rail::WIDTH - 1.0) * ppp).round() / ppp;
+            let left = ((rect.left() + rail::width() - 1.0) * ppp).round() / ppp;
             ui.painter().rect_filled(
                 egui::Rect::from_min_max(
                     egui::pos2(left, rect.bottom() - 1.0),

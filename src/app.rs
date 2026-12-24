@@ -938,6 +938,10 @@ pub struct App {
     /// chat honours, and no other chat.
     pub(crate) list_focus_deferred: Option<ChatId>,
     pub focus_composer: bool,
+    /// The message field was asked for by name (a reply, an edit), so a finger gets it too.
+    pub raise_keyboard: bool,
+    /// Where the finger came down that records a voice message for as long as it stays.
+    pub voice_hold: Option<egui::Pos2>,
     pub focus_search: bool,
     /// What the Settings page is filtered by.
     pub settings_search: String,
@@ -1905,6 +1909,8 @@ impl App {
             focus_messages: false,
             list_focus_deferred: None,
             focus_composer: false,
+            raise_keyboard: false,
+            voice_hold: None,
             focus_search: false,
             settings_search: String::new(),
             focus_settings_search: false,
@@ -2456,6 +2462,11 @@ impl App {
         if let Some(shown) = self.test_tray_shown {
             return shown;
         }
+        // The home screen brings the window back on the tablet, as it does for any app: starting ZapFast again shows
+        // the window of the one that runs. No panel has to show an icon for that.
+        if crate::touch::tablet() {
+            return true;
+        }
         self.tray
             .as_ref()
             .is_some_and(fastframe_tray::Tray::is_shown)
@@ -2467,7 +2478,7 @@ impl App {
         if self.test_tray_shown.is_some() {
             return true;
         }
-        self.tray.is_some()
+        crate::touch::tablet() || self.tray.is_some()
     }
 
     /// How long until the soonest work a hidden tick notices only by reading
@@ -7937,7 +7948,8 @@ impl App {
         self.toasts.retain(|toast| {
             toast.kind == ToastKind::Error || toast.created.elapsed() < INFO_TOAST_LIFETIME
         });
-        if self.settings.check_for_updates
+        if crate::updates::ENABLED
+            && self.settings.check_for_updates
             && !self.backend.is_offline()
             && self
                 .last_update_check
@@ -7994,7 +8006,8 @@ impl App {
     }
 
     fn maybe_download_update(&mut self) {
-        if !self.settings.check_for_updates
+        if !crate::updates::ENABLED
+            || !self.settings.check_for_updates
             || !self.settings.download_updates_automatically
             || self.update.is_none()
             || !matches!(self.update_download, crate::updates::DownloadState::Idle)
@@ -9243,6 +9256,7 @@ impl App {
                 }
                 self.reply_to = Some(id.clone().into());
                 self.focus_composer = true;
+                self.raise_keyboard = true;
                 let loaded = self.open_chat.as_deref().is_some_and(|chat| {
                     self.conversations
                         .get(chat)
@@ -9551,6 +9565,7 @@ impl App {
                     self.mention_start = None;
                     self.set_composer_cursor(ctx, cursor);
                     self.focus_composer = true;
+                    self.raise_keyboard = true;
                 }
             }
             Action::CancelEdit => {
@@ -10001,6 +10016,7 @@ impl App {
                     let cursor = self.composer[..start + inserted.len()].chars().count();
                     self.set_composer_cursor(ctx, cursor);
                     self.focus_composer = true;
+                    self.raise_keyboard = true;
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
