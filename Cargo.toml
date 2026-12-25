@@ -310,12 +310,12 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e
 # letter stays out of the accent picker's choice.
 # Ours is that revision with the text around the cursor for a Wayland input
 # method, so an on-screen keyboard completes and replaces words.
-winit = { path = "../winit-tablet" }
+winit = { git = "https://github.com/benterova/winit", branch = "eyahos" }
 
 # crmne/cpal at the revision fastframe-audio pins, without the "node.group" that
 # tied a call's speaker to the microphone's clock and made it crackle.
 [patch."https://github.com/crmne/cpal"]
-cpal = { path = "../cpal-tablet" }
+cpal = { git = "https://github.com/benterova/cpal", branch = "eyahos" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }

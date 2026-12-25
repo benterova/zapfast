@@ -1385,6 +1385,7 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
+source = "git+https://github.com/benterova/cpal?branch=eyahos#2c65e0daf772e8ec9270d41610ab764a7c47b204"
 dependencies = [
  "alsa",
  "block2 0.6.2",
@@ -1832,6 +1833,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 [[package]]
 name = "dpi"
 version = "0.1.1"
+source = "git+https://github.com/benterova/winit?branch=eyahos#2c26914aad395c6ce46ee9fc85e4fb434b3a9b2a"
 
 [[package]]
 name = "dpi"
@@ -7148,7 +7150,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
@@ -8832,6 +8834,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
+source = "git+https://github.com/benterova/winit?branch=eyahos#2c26914aad395c6ce46ee9fc85e4fb434b3a9b2a"
 dependencies = [
  "ahash",
  "android-activity",
